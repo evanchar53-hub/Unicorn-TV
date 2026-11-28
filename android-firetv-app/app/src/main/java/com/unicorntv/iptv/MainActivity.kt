@@ -128,12 +128,24 @@ data class MediaEntry(
     val category: String,
     val streamUrl: String,
     val epgId: String = "",
+    val logoUrl: String = "",
     val kind: MediaKind = MediaKind.LIVE,
     val plot: String = ""
 )
 
+data class SeriesEpisode(
+    val id: String,
+    val season: Int,
+    val episodeNum: Int,
+    val title: String,
+    val streamUrl: String,
+    val plot: String = "",
+    val duration: String = ""
+)
+
 data class EpgSlot(
     val title: String,
+    val desc: String = "",
     val startMs: Long,
     val stopMs: Long
 )
@@ -359,14 +371,16 @@ private fun httpGetSmallText(urlStr: String, timeoutMs: Int = 20000): String {
     }
 }
 
-private suspend fun fetchPosterBitmap(urlStr: String): ImageBitmap? = withContext(Dispatchers.IO) {
-    if (urlStr.isBlank() || urlStr == "N/A") return@withContext null
+private suspend fun fetchImageBitmap(urlStr: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    val trimmed = urlStr.trim()
+    if (trimmed.isEmpty() || trimmed == "N/A" || !trimmed.startsWith("http")) return@withContext null
     runCatching {
-        val conn = openHttpConnection(urlStr, connectTimeoutMs = 8000, readTimeoutMs = 12000)
+        val conn = openHttpConnection(trimmed, connectTimeoutMs = 7000, readTimeoutMs = 10000)
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
             BufferedInputStream(conn.inputStream, 32768).use { input ->
-                BitmapFactory.decodeStream(input)?.asImageBitmap()
+                val opts = BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
+                BitmapFactory.decodeStream(input, null, opts)?.asImageBitmap()
             }
         } finally {
             conn.disconnect()
@@ -431,6 +445,7 @@ private fun readJsonArrayItems(
         var catId = ""
         var catNameRaw = ""
         var epgId = ""
+        var logoUrl = ""
         var ext = "mp4"
         var plot = ""
 
@@ -449,6 +464,7 @@ private fun readJsonArrayItems(
                 "category_id" -> catId = readScalarAsString(reader)
                 "category_name" -> catNameRaw = readScalarAsString(reader)
                 "epg_channel_id" -> epgId = readScalarAsString(reader)
+                "stream_icon", "cover" -> if (logoUrl.isEmpty()) logoUrl = readScalarAsString(reader)
                 "plot" -> plot = readScalarAsString(reader)
                 "container_extension" -> {
                     val v = readScalarAsString(reader)
@@ -487,6 +503,7 @@ private fun readJsonArrayItems(
                 category = category,
                 streamUrl = url,
                 epgId = epgId,
+                logoUrl = logoUrl,
                 kind = kind,
                 plot = plot
             )
@@ -521,6 +538,7 @@ private fun streamM3uFromUrl(
             var pendingName = ""
             var pendingGroup = "General"
             var pendingTvgId = ""
+            var pendingLogo = ""
             var index = 0
 
             while (true) {
@@ -529,6 +547,7 @@ private fun streamM3uFromUrl(
                 if (line.startsWith("#EXTINF:")) {
                     pendingGroup = extractAttr(line, "group-title").ifBlank { "General" }
                     pendingTvgId = extractAttr(line, "tvg-id")
+                    pendingLogo = extractAttr(line, "tvg-logo")
                     pendingName = line.substringAfterLast(",").trim()
                 } else if (line.startsWith("http://") || line.startsWith("https://")) {
                     index++
@@ -551,10 +570,12 @@ private fun streamM3uFromUrl(
                             category = pendingGroup,
                             streamUrl = line,
                             epgId = pendingTvgId,
+                            logoUrl = pendingLogo,
                             kind = kind
                         )
                     )
                     pendingName = ""
+                    pendingLogo = ""
                 }
             }
         }
@@ -588,15 +609,18 @@ private fun parseCategoryMap(jsonText: String): Map<String, String> {
     return map
 }
 
+// Strips IPTV language/region tags like "EN - ", "NF - ", "|EN| ", "(2011)", "[4K]", "UNCUT"
 private fun cleanTitleAndYear(rawName: String): Pair<String, String?> {
     val yearMatch = Regex("""\b(19\d{2}|20\d{2})\b""").find(rawName)?.value
     val cleaned = rawName
-        .replace(Regex("""^\|?[A-Z0-9 /+_-]+\|\s*"""), "")
+        .replace(Regex("""^\|?[A-Z0-9 /+_-]{1,12}\|\s*"""), "")
+        .replace(Regex("""^[A-Z]{2,5}\s*[-:|]\s*"""), "")
         .replace(Regex("""\[[^\]]*\]|\([^)]*\)"""), " ")
         .replace(
-            Regex("""\b(4K|UHD|FHD|HD|1080p|720p|2160p|HDR|HEVC|x264|x265|WEB-DL|BLURAY)\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(4K|UHD|FHD|HD|1080p|720p|2160p|HDR|HEVC|x264|x265|WEB-DL|BLURAY|UNCUT|EXTENDED|REMASTERED)\b""", RegexOption.IGNORE_CASE),
             " "
         )
+        .replace(Regex("""\s+[-–]\s*$"""), "")
         .replace(Regex("""\s+"""), " ")
         .trim()
     return cleaned to yearMatch
@@ -605,6 +629,7 @@ private fun cleanTitleAndYear(rawName: String): Pair<String, String?> {
 private suspend fun fetchImDbInfo(
     apiKey: String,
     rawTitle: String,
+    fallbackPoster: String,
     isSeries: Boolean
 ): ImDbMetadata? = withContext(Dispatchers.IO) {
     val key = apiKey.trim().ifEmpty { DEFAULT_OMDB_API_KEY }
@@ -613,14 +638,19 @@ private suspend fun fetchImDbInfo(
 
     val typeParam = if (isSeries) "series" else "movie"
     val yearParam = year?.let { "&y=${Uri.encode(it)}" } ?: ""
-    val url = "https://www.omdbapi.com/?apikey=${Uri.encode(key)}&t=${Uri.encode(cleanTitle)}$yearParam&type=$typeParam"
+    val urlWithYear = "https://www.omdbapi.com/?apikey=${Uri.encode(key)}&t=${Uri.encode(cleanTitle)}$yearParam&type=$typeParam"
+    val urlNoYear = "https://www.omdbapi.com/?apikey=${Uri.encode(key)}&t=${Uri.encode(cleanTitle)}&type=$typeParam"
 
     runCatching {
-        val obj = JSONObject(httpGetSmallText(url, timeoutMs = 12000))
+        var obj = JSONObject(httpGetSmallText(urlWithYear, timeoutMs = 12000))
+        if (!obj.optString("Response").equals("True", ignoreCase = true) && year != null) {
+            obj = JSONObject(httpGetSmallText(urlNoYear, timeoutMs = 12000))
+        }
         if (!obj.optString("Response").equals("True", ignoreCase = true)) {
             return@runCatching null
         }
-        val poster = obj.optString("Poster", "").takeIf { it.isNotBlank() && it != "N/A" } ?: ""
+        val omdbPoster = obj.optString("Poster", "").takeIf { it.isNotBlank() && it != "N/A" }
+        val finalPoster = omdbPoster ?: fallbackPoster.takeIf { it.isNotBlank() && it != "N/A" } ?: ""
         ImDbMetadata(
             imdbId = obj.optString("imdbID", ""),
             title = obj.optString("Title", cleanTitle),
@@ -632,9 +662,51 @@ private suspend fun fetchImDbInfo(
             director = obj.optString("Director", ""),
             actors = obj.optString("Actors", ""),
             plot = obj.optString("Plot", ""),
-            posterUrl = poster
+            posterUrl = finalPoster
         )
     }.getOrNull()
+}
+
+private suspend fun fetchSeriesEpisodes(seriesInfoUrl: String): List<SeriesEpisode> = withContext(Dispatchers.IO) {
+    runCatching {
+        val root = JSONObject(httpGetSmallText(seriesInfoUrl, timeoutMs = 25000))
+        val episodesObj = root.optJSONObject("episodes") ?: return@runCatching emptyList()
+        val base = seriesInfoUrl.substringBefore("/player_api.php")
+        val query = seriesInfoUrl.substringAfter("?")
+        val user = Regex("""username=([^&]+)""").find(query)?.groupValues?.getOrNull(1) ?: ""
+        val pass = Regex("""password=([^&]+)""").find(query)?.groupValues?.getOrNull(1) ?: ""
+
+        val out = mutableListOf<SeriesEpisode>()
+        val keys = episodesObj.keys()
+        while (keys.hasNext()) {
+            val seasonKey = keys.next()
+            val seasonNum = seasonKey.toIntOrNull() ?: 1
+            val arr = episodesObj.optJSONArray(seasonKey) ?: continue
+            for (i in 0 until arr.length()) {
+                val ep = arr.optJSONObject(i) ?: continue
+                val epId = ep.optString("id")
+                if (epId.isBlank()) continue
+                val epNum = ep.optInt("episode_num", i + 1)
+                val title = ep.optString("title", "Episode $epNum")
+                val ext = ep.optString("container_extension", "mp4").ifBlank { "mp4" }
+                val info = ep.optJSONObject("info")
+                val plot = info?.optString("plot", "") ?: ""
+                val duration = info?.optString("duration", "") ?: ""
+                out.add(
+                    SeriesEpisode(
+                        id = epId,
+                        season = seasonNum,
+                        episodeNum = epNum,
+                        title = title,
+                        streamUrl = "$base/series/$user/$pass/$epId.$ext",
+                        plot = plot,
+                        duration = duration
+                    )
+                )
+            }
+        }
+        out.sortedWith(compareBy({ it.season }, { it.episodeNum }))
+    }.getOrDefault(emptyList())
 }
 
 private suspend fun fetchCatalogForPlaylist(
@@ -740,6 +812,7 @@ private fun fetchEpgTimelineMap(epgUrl: String): Map<String, List<EpgSlot>> {
             var progStart = 0L
             var progStop = 0L
             var progTitle = ""
+            var progDesc = ""
 
             while (event != XmlPullParser.END_DOCUMENT) {
                 when (event) {
@@ -750,8 +823,11 @@ private fun fetchEpgTimelineMap(epgUrl: String): Map<String, List<EpgSlot>> {
                             progStart = parseXmltvTime(parser.getAttributeValue(null, "start") ?: "")
                             progStop = parseXmltvTime(parser.getAttributeValue(null, "stop") ?: "")
                             progTitle = ""
+                            progDesc = ""
                         } else if (inProgramme && parser.name == "title") {
                             progTitle = parser.nextText()
+                        } else if (inProgramme && parser.name == "desc") {
+                            progDesc = parser.nextText()
                         }
                     }
                     XmlPullParser.END_TAG -> {
@@ -759,7 +835,7 @@ private fun fetchEpgTimelineMap(epgUrl: String): Map<String, List<EpgSlot>> {
                             if (progChannel.isNotBlank() && progTitle.isNotBlank() && progStop >= windowStart && progStart <= windowEnd) {
                                 val list = grouped.getOrPut(progChannel) { mutableListOf() }
                                 if (list.size < 96) {
-                                    list.add(EpgSlot(progTitle, progStart, progStop))
+                                    list.add(EpgSlot(progTitle, progDesc, progStart, progStop))
                                 }
                             }
                             inProgramme = false
@@ -773,25 +849,6 @@ private fun fetchEpgTimelineMap(epgUrl: String): Map<String, List<EpgSlot>> {
         conn.disconnect()
     }
     return grouped.mapValues { (_, list) -> list.sortedBy { it.startMs } }
-}
-
-private suspend fun resolveFirstSeriesEpisodeUrl(seriesInfoUrl: String): String? = withContext(Dispatchers.IO) {
-    runCatching {
-        val root = JSONObject(httpGetSmallText(seriesInfoUrl, timeoutMs = 25000))
-        val episodesObj = root.optJSONObject("episodes") ?: return@runCatching null
-        val keys = episodesObj.keys()
-        if (!keys.hasNext()) return@runCatching null
-        val firstSeasonArr = episodesObj.getJSONArray(keys.next())
-        if (firstSeasonArr.length() == 0) return@runCatching null
-        val ep = firstSeasonArr.getJSONObject(0)
-        val epId = ep.optString("id")
-        val ext = ep.optString("container_extension", "mp4").ifBlank { "mp4" }
-        val base = seriesInfoUrl.substringBefore("/player_api.php")
-        val query = seriesInfoUrl.substringAfter("?")
-        val user = Regex("""username=([^&]+)""").find(query)?.groupValues?.getOrNull(1) ?: ""
-        val pass = Regex("""password=([^&]+)""").find(query)?.groupValues?.getOrNull(1) ?: ""
-        "$base/series/$user/$pass/$epId.$ext"
-    }.getOrNull()
 }
 
 private enum class TvSection(val title: String, val icon: ImageVector) {
@@ -1140,7 +1197,7 @@ fun UnicornTvApp() {
                     }
                 )
 
-                TvSection.GUIDE -> SevenDayTvGuidePane(
+                TvSection.GUIDE -> TiviMateStyleGuidePane(
                     channels = catalog.live,
                     epgTimeline = catalog.epgTimeline,
                     watchingChannel = watchingChannel,
@@ -1181,20 +1238,7 @@ fun UnicornTvApp() {
                     isSeries = true,
                     emptyText = "No TV series loaded yet. Add a playlist in Setup.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
-                    onPlayEntry = { seriesItem ->
-                        scope.launch {
-                            val epUrl = if (seriesItem.streamUrl.contains("get_series_info")) {
-                                resolveFirstSeriesEpisodeUrl(seriesItem.streamUrl)
-                            } else {
-                                seriesItem.streamUrl
-                            }
-                            if (!epUrl.isNullOrBlank()) {
-                                playEntry(seriesItem.copy(streamUrl = epUrl), fullScreen = true)
-                            } else {
-                                statusMessage = "Could not resolve episode stream for ${seriesItem.name}."
-                            }
-                        }
-                    }
+                    onPlayEntry = { playEntry(it, fullScreen = true) }
                 )
 
                 TvSection.DVR -> DvrManagerPane(
@@ -1304,7 +1348,47 @@ private fun FullScreenCleanTvOverlay(
 }
 
 @Composable
-private fun SevenDayTvGuidePane(
+private fun ChannelLogoThumbnail(logoUrl: String, channelName: String, logoCache: MutableMap<String, ImageBitmap?>) {
+    val cleanUrl = logoUrl.trim()
+    LaunchedEffect(cleanUrl) {
+        if (cleanUrl.isNotEmpty() && !logoCache.containsKey(cleanUrl)) {
+            logoCache[cleanUrl] = fetchImageBitmap(cleanUrl)
+        }
+    }
+
+    val bmp = logoCache[cleanUrl]
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF14072B))
+            .border(1.dp, Color(0xFF6D28D9), RoundedCornerShape(6.dp))
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = channelName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(2.dp)
+            )
+        } else {
+            val initials = channelName
+                .replace(Regex("""^[A-Z]{2,4}\|\s*"""), "")
+                .take(3)
+                .uppercase()
+            Text(
+                text = initials,
+                color = Color(0xFF38BDF8),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun TiviMateStyleGuidePane(
     channels: List<MediaEntry>,
     epgTimeline: Map<String, List<EpgSlot>>,
     watchingChannel: MediaEntry?,
@@ -1332,6 +1416,7 @@ private fun SevenDayTvGuidePane(
         listOf("All (${channels.size})") + channels.map { it.category }.distinct()
     }
     var selectedCategory by remember(categories) { mutableStateOf(categories.first()) }
+    val logoCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
     val nowMs = System.currentTimeMillis()
     val dayOptions = remember(nowMs) {
@@ -1351,7 +1436,7 @@ private fun SevenDayTvGuidePane(
         }
     }
     var selectedDayOffset by remember { mutableStateOf(0) }
-    val activeDayRange = dayOptions.firstOrNull { it.first == selectedDayOffset }?.third ?: (nowMs to (nowMs + 24L * 3600_000L))
+    var hourShift by remember { mutableStateOf(0) }
 
     val time24Fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val current24Time = time24Fmt.format(Date(nowMs))
@@ -1360,20 +1445,24 @@ private fun SevenDayTvGuidePane(
     var browsedChannel by remember(anchorChannel.id) { mutableStateOf(anchorChannel) }
     var isPaused by remember { mutableStateOf(!player.playWhenReady) }
 
-    val baseHourMs = remember(nowMs) {
-        Calendar.getInstance().apply {
+    val windowStartMs = remember(nowMs, selectedDayOffset, hourShift) {
+        val cal = Calendar.getInstance().apply {
             timeInMillis = nowMs
+            if (selectedDayOffset > 0) {
+                add(Calendar.DAY_OF_YEAR, selectedDayOffset)
+                set(Calendar.HOUR_OF_DAY, 8)
+            }
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+            add(Calendar.HOUR_OF_DAY, hourShift)
+        }
+        cal.timeInMillis
     }
-    val col1StartMs = baseHourMs
-    val col2StartMs = baseHourMs + 2L * 3600_000L
-    val col3StartMs = baseHourMs + 4L * 3600_000L
-    val col1Label = time24Fmt.format(Date(col1StartMs))
-    val col2Label = time24Fmt.format(Date(col2StartMs))
-    val col3Label = time24Fmt.format(Date(col3StartMs))
+    val col1Ms = windowStartMs
+    val col2Ms = windowStartMs + 1L * 3600_000L
+    val col3Ms = windowStartMs + 2L * 3600_000L
+    val col4Ms = windowStartMs + 3L * 3600_000L
 
     LaunchedEffect(player) {
         while (true) {
@@ -1400,6 +1489,7 @@ private fun SevenDayTvGuidePane(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        // Top TiviMate-style Preview + Programme Synopsis + Playback/DVR Controls + Search
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
@@ -1444,16 +1534,21 @@ private fun SevenDayTvGuidePane(
                     .fillMaxHeight()
             ) {
                 val browsedSlots = epgTimeline[browsedChannel.epgId].orEmpty()
-                val currentBrowsedSlot = browsedSlots.firstOrNull { nowMs in it.startMs..it.stopMs } ?: browsedSlots.firstOrNull()
+                val activeSlot = browsedSlots.firstOrNull { col1Ms in it.startMs..it.stopMs || it.startMs >= col1Ms }
+                    ?: browsedSlots.firstOrNull()
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Watching: ${anchorChannel.name}",
+                            text = if (activeSlot != null) {
+                                "${activeSlot.title}  (${time24Fmt.format(Date(activeSlot.startMs))}–${time24Fmt.format(Date(activeSlot.stopMs))})"
+                            } else {
+                                browsedChannel.name
+                            },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -1472,11 +1567,8 @@ private fun SevenDayTvGuidePane(
                     }
 
                     Text(
-                        text = if (currentBrowsedSlot != null) {
-                            "${browsedChannel.name} • ${time24Fmt.format(Date(currentBrowsedSlot.startMs))}–${time24Fmt.format(Date(currentBrowsedSlot.stopMs))} ${currentBrowsedSlot.title}"
-                        } else {
-                            "Selected: ${browsedChannel.name} (${browsedChannel.category})"
-                        },
+                        text = activeSlot?.desc?.ifBlank { null }
+                            ?: "Watching: ${anchorChannel.name}  •  Selected: ${browsedChannel.name} (${browsedChannel.category})",
                         color = Color(0xFF4ADE80),
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
@@ -1529,10 +1621,7 @@ private fun SevenDayTvGuidePane(
                         } else {
                             Button(
                                 onClick = {
-                                    onStartRecord(
-                                        browsedChannel,
-                                        currentBrowsedSlot?.title ?: "Live Capture"
-                                    )
+                                    onStartRecord(browsedChannel, activeSlot?.title ?: "Live Capture")
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF991B1B))
                             ) {
@@ -1563,26 +1652,59 @@ private fun SevenDayTvGuidePane(
             }
         }
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            items(dayOptions) { (offset, label, _) ->
-                val selected = selectedDayOffset == offset
-                Button(
-                    onClick = { selectedDayOffset = offset },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (selected) Color(0xFFD946EF) else Color(0xFF3B1976)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(label, style = MaterialTheme.typography.labelSmall)
+        // Day Selector + Time Lookahead Scrubbing Controls (-2h / Now / +2h)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                items(dayOptions) { (offset, label, _) ->
+                    val selected = selectedDayOffset == offset
+                    Button(
+                        onClick = {
+                            selectedDayOffset = offset
+                            hourShift = 0
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (selected) Color(0xFFD946EF) else Color(0xFF3B1976)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelSmall)
+                    }
                 }
+            }
+
+            Button(
+                onClick = { hourShift -= 2 },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("⏪ -2h", style = MaterialTheme.typography.labelSmall)
+            }
+            Button(
+                onClick = {
+                    selectedDayOffset = 0
+                    hourShift = 0
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("Now", style = MaterialTheme.typography.labelSmall)
+            }
+            Button(
+                onClick = { hourShift += 2 },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("+2h ⏩", style = MaterialTheme.typography.labelSmall)
             }
         }
 
+        // Bottom: Categories + TiviMate-Style Channel Logos & 4-Hour Timeline Grid
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .width(205.dp)
+                    .width(195.dp)
                     .fillMaxHeight()
             ) {
                 items(categories) { cat ->
@@ -1627,29 +1749,29 @@ private fun SevenDayTvGuidePane(
                         .background(Color(0xFF1A0B38), RoundedCornerShape(6.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text("Channel", color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, modifier = Modifier.width(195.dp))
-                    Text(col1Label, color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(col2Label, color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(col3Label, color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("Channel", color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, modifier = Modifier.width(220.dp))
+                    Text(time24Fmt.format(Date(col1Ms)), color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(time24Fmt.format(Date(col2Ms)), color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(time24Fmt.format(Date(col3Ms)), color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(time24Fmt.format(Date(col4Ms)), color = Color(0xFFCBD5E1), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 }
                 Spacer(modifier = Modifier.height(6.dp))
 
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
-                    items(filtered.take(500)) { entry ->
+                    items(filtered.take(500), key = { it.id + it.name }) { entry ->
                         var focused by remember { mutableStateOf(false) }
                         val isWatching = anchorChannel.id == entry.id
                         val isBrowsed = browsedChannel.id == entry.id
-                        val daySlots = epgTimeline[entry.epgId].orEmpty()
-                            .filter { it.stopMs >= activeDayRange.first && it.startMs <= activeDayRange.second }
+                        val slots = epgTimeline[entry.epgId].orEmpty()
 
-                        val s1 = daySlots.firstOrNull { col1StartMs in it.startMs..it.stopMs || it.startMs >= col1StartMs } ?: daySlots.getOrNull(0)
-                        val s2 = daySlots.firstOrNull { col2StartMs in it.startMs..it.stopMs || it.startMs >= col2StartMs } ?: daySlots.getOrNull(1)
-                        val s3 = daySlots.firstOrNull { col3StartMs in it.startMs..it.stopMs || it.startMs >= col3StartMs } ?: daySlots.getOrNull(2)
+                        fun slotAt(targetMs: Long): EpgSlot? =
+                            slots.firstOrNull { targetMs in it.startMs until it.stopMs }
+                                ?: slots.firstOrNull { it.startMs in targetMs until (targetMs + 3600_000L) }
 
-                        fun formatSlot(slot: EpgSlot?): String {
-                            if (slot == null) return "—"
-                            return "${time24Fmt.format(Date(slot.startMs))} ${slot.title}"
-                        }
+                        val s1 = slotAt(col1Ms)
+                        val s2 = slotAt(col2Ms)
+                        val s3 = slotAt(col3Ms)
+                        val s4 = slotAt(col4Ms)
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1679,45 +1801,47 @@ private fun SevenDayTvGuidePane(
                                     browsedChannel = entry
                                     onTuneAndWatchFullScreen(entry)
                                 }
-                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                .padding(horizontal = 8.dp, vertical = 7.dp)
                         ) {
-                            Text(
-                                text = "${if (isWatching) "▶ " else ""}${entry.name}",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(195.dp).padding(end = 8.dp)
-                            )
-                            Text(
-                                text = formatSlot(s1),
-                                color = if (s1 != null) Color(0xFF4ADE80) else Color(0xFF94A3B8),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
-                            Text(
-                                text = formatSlot(s2),
-                                color = Color(0xFF67E8F9),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
-                            Text(
-                                text = formatSlot(s3),
-                                color = Color(0xFFE2E8F0),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (s1 != null && selectedDayOffset > 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.width(220.dp).padding(end = 6.dp)
+                            ) {
+                                ChannelLogoThumbnail(entry.logoUrl, entry.name, logoCache)
+                                Text(
+                                    text = "${if (isWatching) "▶ " else ""}${entry.name}",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            listOf(s1 to Color(0xFF4ADE80), s2 to Color(0xFF67E8F9), s3 to Color(0xFFE2E8F0), s4 to Color(0xFFCBD5E1)).forEach { (slot, tint) ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 3.dp)
+                                        .background(Color(0xFF1A0B38), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = slot?.title ?: "No information",
+                                        color = if (slot != null) tint else Color(0xFF64748B),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (s1 != null && (selectedDayOffset > 0 || hourShift > 0)) {
                                 Button(
                                     onClick = { onScheduleRecord(entry, s1) },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                    modifier = Modifier.padding(start = 6.dp)
+                                    modifier = Modifier.padding(start = 4.dp)
                                 ) {
                                     Text("+DVR", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -2151,30 +2275,52 @@ private fun CategorizedBrowserPane(
     val posterCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     var isLoadingImDb by remember { mutableStateOf(false) }
 
+    // Series Seasons & Episodes state
+    var episodesList by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
+    var selectedSeason by remember { mutableStateOf(1) }
+    var isLoadingEpisodes by remember { mutableStateOf(false) }
+
     val activeDetailTarget = selectedPreviewEntry ?: focusedEntry
 
     LaunchedEffect(activeDetailTarget?.id, imdbApiKey, isSeries) {
         val active = activeDetailTarget ?: return@LaunchedEffect
         val effectiveKey = imdbApiKey.trim().ifEmpty { DEFAULT_OMDB_API_KEY }
         val cacheKey = "${if (isSeries) "series" else "movie"}_${active.name}"
-        if (imdbCache.containsKey(cacheKey)) {
+
+        if (!imdbCache.containsKey(cacheKey)) {
+            isLoadingImDb = true
+            val fetched = fetchImDbInfo(effectiveKey, active.name, active.logoUrl, isSeries)
+            imdbCache[cacheKey] = fetched
             isLoadingImDb = false
-            return@LaunchedEffect
+        } else {
+            isLoadingImDb = false
         }
-        isLoadingImDb = true
-        val fetched = fetchImDbInfo(effectiveKey, active.name, isSeries)
-        imdbCache[cacheKey] = fetched
-        if (fetched?.posterUrl?.isNotBlank() == true && !posterCache.containsKey(fetched.posterUrl)) {
-            posterCache[fetched.posterUrl] = fetchPosterBitmap(fetched.posterUrl)
+
+        val bestPoster = imdbCache[cacheKey]?.posterUrl?.ifBlank { active.logoUrl } ?: active.logoUrl
+        if (bestPoster.isNotBlank() && !posterCache.containsKey(bestPoster)) {
+            posterCache[bestPoster] = fetchImageBitmap(bestPoster)
         }
-        isLoadingImDb = false
+    }
+
+    LaunchedEffect(selectedPreviewEntry?.id, isSeries) {
+        val seriesTarget = selectedPreviewEntry
+        if (isSeries && seriesTarget != null && seriesTarget.streamUrl.contains("get_series_info")) {
+            isLoadingEpisodes = true
+            val loadedEps = fetchSeriesEpisodes(seriesTarget.streamUrl)
+            episodesList = loadedEps
+            selectedSeason = loadedEps.firstOrNull()?.season ?: 1
+            isLoadingEpisodes = false
+        } else {
+            episodesList = emptyList()
+            isLoadingEpisodes = false
+        }
     }
 
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
-                .width(210.dp)
+                .width(205.dp)
                 .fillMaxHeight()
         ) {
             items(categories) { cat ->
@@ -2233,7 +2379,7 @@ private fun CategorizedBrowserPane(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(filtered.take(500)) { entry ->
+                items(filtered.take(500), key = { it.id + it.name }) { entry ->
                     var focused by remember { mutableStateOf(false) }
                     val isClickedPreview = selectedPreviewEntry?.id == entry.id
                     Card(
@@ -2287,12 +2433,13 @@ private fun CategorizedBrowserPane(
         if (activeDetailTarget != null) {
             val cacheKey = "${if (isSeries) "series" else "movie"}_${activeDetailTarget.name}"
             val meta = imdbCache[cacheKey]
-            val posterBitmap = meta?.posterUrl?.let { posterCache[it] }
+            val bestPosterUrl = meta?.posterUrl?.ifBlank { activeDetailTarget.logoUrl } ?: activeDetailTarget.logoUrl
+            val posterBitmap = posterCache[bestPosterUrl]
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
-                    .width(350.dp)
+                    .width(370.dp)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
             ) {
@@ -2306,7 +2453,7 @@ private fun CategorizedBrowserPane(
                     ) {
                         Text(
                             text = if (selectedPreviewEntry != null) {
-                                if (isSeries) "Series Preview & Info" else "Movie Preview & Info"
+                                if (isSeries) "Series Seasons & Episodes" else "Movie Preview & Info"
                             } else {
                                 if (isSeries) "IMDb Series Details" else "IMDb Movie Details"
                             },
@@ -2315,120 +2462,200 @@ private fun CategorizedBrowserPane(
                             style = MaterialTheme.typography.titleSmall
                         )
 
-                        if (isLoadingImDb) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (posterBitmap != null) {
+                                Image(
+                                    bitmap = posterBitmap,
+                                    contentDescription = activeDetailTarget.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(96.dp)
+                                        .height(142.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.dp, Color(0xFF7E22CE), RoundedCornerShape(8.dp))
+                                )
+                            }
+
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (isLoadingImDb) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                Text(
+                                    text = if (meta != null) "${meta.title} (${meta.year})" else activeDetailTarget.name,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (meta != null && meta.rating.isNotBlank() && meta.rating != "N/A") {
+                                    Text(
+                                        text = "IMDb ★ ${meta.rating}/10",
+                                        color = Color(0xFF4ADE80),
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                val badgeLine = if (meta != null) {
+                                    listOf(meta.rated, meta.runtime).filter { it.isNotBlank() && it != "N/A" }.joinToString("  •  ")
+                                } else {
+                                    activeDetailTarget.category
+                                }
+                                if (badgeLine.isNotBlank()) {
+                                    Text(
+                                        text = badgeLine,
+                                        color = Color(0xFF67E8F9),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                if (meta != null && meta.genre.isNotBlank() && meta.genre != "N/A") {
+                                    Text(
+                                        text = meta.genre,
+                                        color = Color(0xFFE2E8F0),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+
+                        if (meta != null && meta.director.isNotBlank() && meta.director != "N/A") {
                             Text(
-                                text = "Fetching IMDb info for ${activeDetailTarget.name}...",
+                                text = "Director: ${meta.director}",
                                 color = Color(0xFFCBD5E1),
                                 style = MaterialTheme.typography.bodySmall
                             )
-                        } else if (meta != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (posterBitmap != null) {
-                                    Image(
-                                        bitmap = posterBitmap,
-                                        contentDescription = meta.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .width(92.dp)
-                                            .height(136.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .border(1.dp, Color(0xFF7E22CE), RoundedCornerShape(8.dp))
-                                    )
-                                }
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = "${meta.title} (${meta.year})",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (meta.rating.isNotBlank() && meta.rating != "N/A") {
-                                        Text(
-                                            text = "IMDb ★ ${meta.rating}/10",
-                                            color = Color(0xFF4ADE80),
-                                            fontWeight = FontWeight.SemiBold,
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                    val badgeLine = listOf(meta.rated, meta.runtime)
-                                        .filter { it.isNotBlank() && it != "N/A" }
-                                        .joinToString("  •  ")
-                                    if (badgeLine.isNotBlank()) {
-                                        Text(
-                                            text = badgeLine,
-                                            color = Color(0xFF67E8F9),
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                    if (meta.genre.isNotBlank() && meta.genre != "N/A") {
-                                        Text(
-                                            text = meta.genre,
-                                            color = Color(0xFFE2E8F0),
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (meta.director.isNotBlank() && meta.director != "N/A") {
-                                Text(
-                                    text = "Director: ${meta.director}",
-                                    color = Color(0xFFCBD5E1),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            if (meta.actors.isNotBlank() && meta.actors != "N/A") {
-                                Text(
-                                    text = "Cast: ${meta.actors}",
-                                    color = Color(0xFFE2E8F0),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            if (meta.plot.isNotBlank() && meta.plot != "N/A") {
-                                Text(
-                                    text = meta.plot,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        } else {
+                        }
+                        if (meta != null && meta.actors.isNotBlank() && meta.actors != "N/A") {
                             Text(
-                                text = activeDetailTarget.name,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Category: ${activeDetailTarget.category}",
-                                color = Color(0xFF67E8F9),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            val fallbackPlot = activeDetailTarget.plot.ifBlank {
-                                "No matching IMDb record found for this title. Tap Play below to start playback."
-                            }
-                            Text(
-                                text = fallbackPlot,
+                                text = "Cast: ${meta.actors}",
                                 color = Color(0xFFE2E8F0),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
+                        val displayPlot = meta?.plot?.takeIf { it.isNotBlank() && it != "N/A" }
+                            ?: activeDetailTarget.plot.ifBlank { "" }
+                        if (displayPlot.isNotBlank()) {
+                            Text(
+                                text = displayPlot,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Button(
-                                onClick = { onPlayEntry(activeDetailTarget) },
-                                modifier = Modifier.weight(1f)
+                        if (!isSeries) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(if (isSeries) "▶ Play Ep 1" else "▶ Play")
+                                Button(
+                                    onClick = { onPlayEntry(activeDetailTarget) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("▶ Play Movie")
+                                }
+                                if (selectedPreviewEntry != null) {
+                                    Button(
+                                        onClick = { selectedPreviewEntry = null },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976))
+                                    ) {
+                                        Text("Back")
+                                    }
+                                }
                             }
-                            if (selectedPreviewEntry != null) {
+                        } else {
+                            // Series Season & Episode Picker
+                            if (selectedPreviewEntry == null) {
+                                Button(
+                                    onClick = { selectedPreviewEntry = activeDetailTarget },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Browse Seasons & Episodes")
+                                }
+                            } else {
+                                if (isLoadingEpisodes) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text("Loading seasons & episodes...", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                } else if (episodesList.isEmpty()) {
+                                    Text("No episodes found for this series.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    val seasons = episodesList.map { it.season }.distinct().sorted()
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(seasons) { sNum ->
+                                            val activeSeason = selectedSeason == sNum
+                                            Button(
+                                                onClick = { selectedSeason = sNum },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (activeSeason) Color(0xFFD946EF) else Color(0xFF3B1976)
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Season $sNum", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+
+                                    val seasonEpisodes = episodesList.filter { it.season == selectedSeason }
+                                    seasonEpisodes.forEach { ep ->
+                                        Card(
+                                            colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    onPlayEntry(
+                                                        activeDetailTarget.copy(
+                                                            name = "${activeDetailTarget.name} - S${"%02d".format(ep.season)}E${"%02d".format(ep.episodeNum)} ${ep.title}",
+                                                            streamUrl = ep.streamUrl,
+                                                            kind = MediaKind.SERIES
+                                                        )
+                                                    )
+                                                }
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth().padding(10.dp)
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(
+                                                        text = "E${"%02d".format(ep.episodeNum)} • ${ep.title}",
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (ep.plot.isNotBlank()) {
+                                                        Text(
+                                                            text = ep.plot,
+                                                            color = Color(0xFFCBD5E1),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                Button(
+                                                    onClick = {
+                                                        onPlayEntry(
+                                                            activeDetailTarget.copy(
+                                                                name = "${activeDetailTarget.name} - S${"%02d".format(ep.season)}E${"%02d".format(ep.episodeNum)} ${ep.title}",
+                                                                streamUrl = ep.streamUrl,
+                                                                kind = MediaKind.SERIES
+                                                            )
+                                                        )
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text("▶", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Button(
                                     onClick = { selectedPreviewEntry = null },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976))
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976)),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Back")
                                 }
