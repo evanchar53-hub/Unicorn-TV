@@ -40,7 +40,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -211,6 +210,56 @@ private fun loadWatchedEpisodeIds(context: Context): Set<String> {
 private fun saveWatchedEpisodeIds(context: Context, ids: Set<String>) {
     val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
     prefs.edit().putStringSet("watched_episode_ids", ids).apply()
+}
+
+private fun loadEpisodeProgressMap(context: Context): Map<String, Float> {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val raw = prefs.getString("episode_progress_json", "") ?: ""
+    if (raw.isBlank()) return emptyMap()
+    return runCatching {
+        val obj = JSONObject(raw)
+        val out = mutableMapOf<String, Float>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optDouble(k, 0.0).toFloat().coerceIn(0f, 1f)
+        }
+        out
+    }.getOrDefault(emptyMap())
+}
+
+private fun saveEpisodeProgressMap(context: Context, map: Map<String, Float>) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val obj = JSONObject()
+    map.forEach { (k, v) ->
+        if (v > 0f) obj.put(k, v.coerceIn(0f, 1f).toDouble())
+    }
+    prefs.edit().putString("episode_progress_json", obj.toString()).apply()
+}
+
+private fun loadEpisodePositionMap(context: Context): Map<String, Long> {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val raw = prefs.getString("episode_position_ms_json", "") ?: ""
+    if (raw.isBlank()) return emptyMap()
+    return runCatching {
+        val obj = JSONObject(raw)
+        val out = mutableMapOf<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optLong(k, 0L).coerceAtLeast(0L)
+        }
+        out
+    }.getOrDefault(emptyMap())
+}
+
+private fun saveEpisodePositionMap(context: Context, map: Map<String, Long>) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val obj = JSONObject()
+    map.forEach { (k, v) ->
+        if (v > 0L) obj.put(k, v.coerceAtLeast(0L))
+    }
+    prefs.edit().putString("episode_position_ms_json", obj.toString()).apply()
 }
 
 private fun parsePlaylistsJson(raw: String): List<PlaylistProfile> {
@@ -896,13 +945,13 @@ fun UnicornTvApp() {
     var streamError by remember { mutableStateOf<String?>(null) }
     var episodeEndedTrigger by remember { mutableIntStateOf(0) }
 
-    // Binge-watch episode queue state
     var bingeQueue by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
     var bingeIndex by remember { mutableIntStateOf(0) }
 
     var watchedEpisodeIds by remember { mutableStateOf(loadWatchedEpisodeIds(context)) }
+    var episodeProgressMap by remember { mutableStateOf(loadEpisodeProgressMap(context)) }
+    var episodePositionMap by remember { mutableStateOf(loadEpisodePositionMap(context)) }
 
-    // Guide category & scroll state preserved across channel surfing
     var guideCategory by remember { mutableStateOf("All") }
 
     var movieCategory by remember { mutableStateOf("All") }
@@ -939,10 +988,56 @@ fun UnicornTvApp() {
             }
     }
 
-    DisposableEffect(lifecycleOwner, tvPlayer, isFullScreenTv, selectedSection) {
+    fun toggleEpisodeWatched(episodeKey: String, forceWatched: Boolean? = null) {
+        if (episodeKey.isBlank()) return
+        val next = watchedEpisodeIds.toMutableSet()
+        val shouldMark = forceWatched ?: !next.contains(episodeKey)
+        if (shouldMark) next.add(episodeKey) else next.remove(episodeKey)
+        watchedEpisodeIds = next
+        saveWatchedEpisodeIds(context, next)
+    }
+
+    fun saveEpisodePlaybackCheckpoint(episodeKey: String, posMs: Long, durMs: Long) {
+        if (episodeKey.isBlank() || posMs < 0L) return
+        val nextPosMap = episodePositionMap.toMutableMap().apply {
+            put(episodeKey, posMs)
+        }
+        episodePositionMap = nextPosMap
+        saveEpisodePositionMap(context, nextPosMap)
+
+        if (durMs != C.TIME_UNSET && durMs > 0L) {
+            val fraction = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+            val prevFrac = episodeProgressMap[episodeKey] ?: 0f
+            val updatedFrac = maxOf(prevFrac, fraction)
+            val nextProgMap = episodeProgressMap.toMutableMap().apply {
+                put(episodeKey, updatedFrac)
+            }
+            episodeProgressMap = nextProgMap
+            saveEpisodeProgressMap(context, nextProgMap)
+            if (updatedFrac >= 0.92f) {
+                toggleEpisodeWatched(episodeKey, true)
+            }
+        }
+    }
+
+    LaunchedEffect(isFullScreenTv, watchingChannel?.episodeKey) {
+        val current = watchingChannel
+        if (isFullScreenTv && current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
+            while (true) {
+                delay(2000L)
+                saveEpisodePlaybackCheckpoint(current.episodeKey, tvPlayer.currentPosition, tvPlayer.duration)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, tvPlayer, isFullScreenTv, selectedSection, watchingChannel?.episodeKey) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
+                    val current = watchingChannel
+                    if (current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
+                        saveEpisodePlaybackCheckpoint(current.episodeKey, tvPlayer.currentPosition, tvPlayer.duration)
+                    }
                     if (tvPlayer.isPlaying) {
                         tvPlayer.pause()
                     }
@@ -960,14 +1055,6 @@ fun UnicornTvApp() {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
-    }
-
-    fun toggleEpisodeWatched(episodeKey: String, forceWatched: Boolean? = null) {
-        val next = watchedEpisodeIds.toMutableSet()
-        val shouldMark = forceWatched ?: !next.contains(episodeKey)
-        if (shouldMark) next.add(episodeKey) else next.remove(episodeKey)
-        watchedEpisodeIds = next
-        saveWatchedEpisodeIds(context, next)
     }
 
     fun startStreamRecording(channelName: String, programTitle: String, streamUrl: String) {
@@ -1024,6 +1111,11 @@ fun UnicornTvApp() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
+                    val current = watchingChannel
+                    if (current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
+                        saveEpisodePlaybackCheckpoint(current.episodeKey, tvPlayer.duration.coerceAtLeast(0L), tvPlayer.duration)
+                        toggleEpisodeWatched(current.episodeKey, true)
+                    }
                     episodeEndedTrigger++
                 }
             }
@@ -1041,18 +1133,25 @@ fun UnicornTvApp() {
 
     fun playEntry(entry: MediaEntry, fullScreen: Boolean) {
         streamError = null
+        episodeEndedTrigger = 0
         val url = entry.streamUrl.trim()
         val isDifferent = watchingChannel?.streamUrl != url
         watchingChannel = entry
         if (entry.kind == MediaKind.LIVE) {
             activeLiveChannel = entry
         }
-        if (entry.episodeKey.isNotBlank()) {
-            toggleEpisodeWatched(entry.episodeKey, true)
-        }
-        if (url.isNotBlank() && isDifferent) {
-            tvPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
-            tvPlayer.prepare()
+        if (url.isNotBlank()) {
+            if (isDifferent) {
+                tvPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+                tvPlayer.prepare()
+            }
+            if (entry.kind == MediaKind.SERIES && entry.episodeKey.isNotBlank()) {
+                val savedPos = episodePositionMap[entry.episodeKey] ?: 0L
+                val savedFrac = episodeProgressMap[entry.episodeKey] ?: 0f
+                if (savedPos > 2000L && savedFrac < 0.92f) {
+                    tvPlayer.seekTo(savedPos)
+                }
+            }
         }
         tvPlayer.playWhenReady = true
         tvPlayer.play()
@@ -1134,6 +1233,10 @@ fun UnicornTvApp() {
             autoPlayNextEnabled = config.autoPlayNextEpisode,
             episodeEndedTrigger = episodeEndedTrigger,
             onWatchNext = { next ->
+                if (currentPlaying.kind == MediaKind.SERIES && currentPlaying.episodeKey.isNotBlank()) {
+                    saveEpisodePlaybackCheckpoint(currentPlaying.episodeKey, tvPlayer.duration.coerceAtLeast(0L), tvPlayer.duration)
+                    toggleEpisodeWatched(currentPlaying.episodeKey, true)
+                }
                 val nextIdx = bingeIndex + 1
                 bingeIndex = nextIdx
                 if (next.kind == MediaKind.SERIES && next.episodeKey.isNotBlank()) {
@@ -1150,6 +1253,9 @@ fun UnicornTvApp() {
                         selectedSection = TvSection.MOVIES
                     }
                     MediaKind.SERIES -> {
+                        if (currentPlaying.episodeKey.isNotBlank()) {
+                            saveEpisodePlaybackCheckpoint(currentPlaying.episodeKey, tvPlayer.currentPosition, tvPlayer.duration)
+                        }
                         tvPlayer.pause()
                         selectedSection = TvSection.SERIES
                     }
@@ -1333,6 +1439,7 @@ fun UnicornTvApp() {
                     selectedSeason = 1,
                     onSelectedSeasonChange = {},
                     watchedEpisodeIds = emptySet(),
+                    episodeProgressMap = emptyMap(),
                     onToggleEpisodeWatched = { _, _ -> },
                     emptyText = "No VOD movies loaded yet. Check Setup or update your active playlist.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
@@ -1353,6 +1460,7 @@ fun UnicornTvApp() {
                     selectedSeason = seriesSelectedSeason,
                     onSelectedSeasonChange = { seriesSelectedSeason = it },
                     watchedEpisodeIds = watchedEpisodeIds,
+                    episodeProgressMap = episodeProgressMap,
                     onToggleEpisodeWatched = { epKey, force -> toggleEpisodeWatched(epKey, force) },
                     emptyText = "No TV series loaded yet. Add a playlist in Setup.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
@@ -1441,6 +1549,7 @@ fun UnicornTvApp() {
                     selectedSeason = 1,
                     onSelectedSeasonChange = {},
                     watchedEpisodeIds = emptySet(),
+                    episodeProgressMap = emptyMap(),
                     onToggleEpisodeWatched = { _, _ -> },
                     emptyText = "No channels available yet.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
@@ -1463,10 +1572,30 @@ private fun FullScreenCleanTvOverlay(
 ) {
     BackHandler { onBack() }
 
+    var isNearEnd by remember(nextEpisode?.id, episodeEndedTrigger) { mutableStateOf(false) }
     var autoCountdownSec by remember(nextEpisode?.id, episodeEndedTrigger) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(player, nextEpisode?.id, episodeEndedTrigger) {
+        if (nextEpisode == null) {
+            isNearEnd = false
+            return@LaunchedEffect
+        }
+        if (episodeEndedTrigger > 0) {
+            isNearEnd = true
+            return@LaunchedEffect
+        }
+        while (true) {
+            val dur = player.duration
+            val pos = player.currentPosition
+            val inOutroWindow = dur != C.TIME_UNSET && dur > 30_000L && (dur - pos) <= 30_000L
+            isNearEnd = inOutroWindow
+            delay(500L)
+        }
+    }
 
     LaunchedEffect(episodeEndedTrigger, nextEpisode?.id, autoPlayNextEnabled) {
         if (episodeEndedTrigger > 0 && nextEpisode != null && autoPlayNextEnabled) {
+            isNearEnd = true
             for (sec in 5 downTo 1) {
                 autoCountdownSec = sec
                 delay(1000L)
@@ -1496,7 +1625,7 @@ private fun FullScreenCleanTvOverlay(
             modifier = Modifier.fillMaxSize()
         )
 
-        if (nextEpisode != null) {
+        if (nextEpisode != null && isNearEnd) {
             val countdown = autoCountdownSec
             if (countdown != null) {
                 Card(
@@ -1706,7 +1835,6 @@ private fun TiviMateStyleGuidePane(
         }
     }
 
-    // Build visible window centered around anchorChannel so returning to the guide starts right at your active channel
     val visibleChannels = remember(filtered, anchorChannel.id) {
         val anchorIdx = filtered.indexOfFirst { it.id == anchorChannel.id }
         if (anchorIdx <= 400) {
@@ -1720,7 +1848,6 @@ private fun TiviMateStyleGuidePane(
     val channelListState = rememberLazyListState()
     val anchorFocusRequester = remember { FocusRequester() }
 
-    // Scroll directly to and focus the currently watching channel when entering the TV Guide
     LaunchedEffect(anchorChannel.id, visibleChannels) {
         val targetIdx = visibleChannels.indexOfFirst { it.id == anchorChannel.id }
         if (targetIdx >= 0) {
@@ -2505,6 +2632,7 @@ private fun CategorizedBrowserPane(
     selectedSeason: Int,
     onSelectedSeasonChange: (Int) -> Unit,
     watchedEpisodeIds: Set<String>,
+    episodeProgressMap: Map<String, Float>,
     onToggleEpisodeWatched: (String, Boolean?) -> Unit,
     emptyText: String,
     onGoToSetup: () -> Unit,
@@ -2890,6 +3018,8 @@ private fun CategorizedBrowserPane(
                                     seasonEpisodes.forEach { ep ->
                                         val episodeKey = "${activeDetailTarget.id}_S${ep.season}E${ep.episodeNum}_${ep.id}"
                                         val isWatched = watchedEpisodeIds.contains(episodeKey)
+                                        val progress = (episodeProgressMap[episodeKey] ?: if (isWatched) 1f else 0f).coerceIn(0f, 1f)
+                                        val progressPct = (progress * 100).toInt()
                                         var epFocused by remember { mutableStateOf(false) }
                                         val queueIdx = fullQueue.indexOfFirst { it.episodeKey == episodeKey }.coerceAtLeast(0)
 
@@ -2939,6 +3069,37 @@ private fun CategorizedBrowserPane(
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
+                                                    if (progress > 0f) {
+                                                        Spacer(modifier = Modifier.height(6.dp))
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .height(6.dp)
+                                                                    .clip(RoundedCornerShape(3.dp))
+                                                                    .background(Color(0xFF14072B))
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth(progress)
+                                                                        .fillMaxHeight()
+                                                                        .background(
+                                                                            if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else Color(0xFF38BDF8)
+                                                                        )
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = "$progressPct%",
+                                                                color = if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else Color(0xFF67E8F9),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            )
+                                                        }
+                                                    }
                                                 }
 
                                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2957,7 +3118,7 @@ private fun CategorizedBrowserPane(
                                                         },
                                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                                     ) {
-                                                        Text("▶", style = MaterialTheme.typography.labelSmall)
+                                                        Text(if (progress in 0.01f..0.91f) "↻" else "▶", style = MaterialTheme.typography.labelSmall)
                                                     }
                                                 }
                                             }
