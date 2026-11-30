@@ -130,7 +130,9 @@ data class MediaEntry(
     val epgId: String = "",
     val logoUrl: String = "",
     val kind: MediaKind = MediaKind.LIVE,
-    val plot: String = ""
+    val plot: String = "",
+    val seriesBaseName: String = "",
+    val episodeKey: String = ""
 )
 
 data class SeriesEpisode(
@@ -197,6 +199,16 @@ class MainActivity : ComponentActivity() {
             UnicornTvApp()
         }
     }
+}
+
+private fun loadWatchedEpisodeIds(context: Context): Set<String> {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    return prefs.getStringSet("watched_episode_ids", emptySet())?.toSet() ?: emptySet()
+}
+
+private fun saveWatchedEpisodeIds(context: Context, ids: Set<String>) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    prefs.edit().putStringSet("watched_episode_ids", ids).apply()
 }
 
 private fun parsePlaylistsJson(raw: String): List<PlaylistProfile> {
@@ -609,7 +621,6 @@ private fun parseCategoryMap(jsonText: String): Map<String, String> {
     return map
 }
 
-// Strips IPTV language/region tags like "EN - ", "NF - ", "|EN| ", "(2011)", "[4K]", "UNCUT"
 private fun cleanTitleAndYear(rawName: String): Pair<String, String?> {
     val yearMatch = Regex("""\b(19\d{2}|20\d{2})\b""").find(rawName)?.value
     val cleaned = rawName
@@ -876,8 +887,24 @@ fun UnicornTvApp() {
     var statusMessage by remember { mutableStateOf("") }
 
     var watchingChannel by remember { mutableStateOf<MediaEntry?>(null) }
+    var activeLiveChannel by remember { mutableStateOf<MediaEntry?>(null) }
     var isFullScreenTv by remember { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
+
+    // Binge-watch episode queue state
+    var bingeQueue by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var bingeIndex by remember { mutableStateOf(0) }
+
+    var watchedEpisodeIds by remember { mutableStateOf(loadWatchedEpisodeIds(context)) }
+
+    var movieCategory by remember { mutableStateOf("All") }
+    var movieSearch by remember { mutableStateOf("") }
+    var movieSelectedEntry by remember { mutableStateOf<MediaEntry?>(null) }
+
+    var seriesCategory by remember { mutableStateOf("All") }
+    var seriesSearch by remember { mutableStateOf("") }
+    var seriesSelectedEntry by remember { mutableStateOf<MediaEntry?>(null) }
+    var seriesSelectedSeason by remember { mutableStateOf(1) }
 
     var recordingJob by remember { mutableStateOf<Job?>(null) }
     var activeRecordingLabel by remember { mutableStateOf<String?>(null) }
@@ -925,6 +952,14 @@ fun UnicornTvApp() {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+
+    fun toggleEpisodeWatched(episodeKey: String, forceWatched: Boolean? = null) {
+        val next = watchedEpisodeIds.toMutableSet()
+        val shouldMark = forceWatched ?: !next.contains(episodeKey)
+        if (shouldMark) next.add(episodeKey) else next.remove(episodeKey)
+        watchedEpisodeIds = next
+        saveWatchedEpisodeIds(context, next)
     }
 
     fun startStreamRecording(channelName: String, programTitle: String, streamUrl: String) {
@@ -995,6 +1030,12 @@ fun UnicornTvApp() {
         val url = entry.streamUrl.trim()
         val isDifferent = watchingChannel?.streamUrl != url
         watchingChannel = entry
+        if (entry.kind == MediaKind.LIVE) {
+            activeLiveChannel = entry
+        }
+        if (entry.episodeKey.isNotBlank()) {
+            toggleEpisodeWatched(entry.episodeKey, true)
+        }
         if (url.isNotBlank() && isDifferent) {
             tvPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
             tvPlayer.prepare()
@@ -1023,7 +1064,7 @@ fun UnicornTvApp() {
             config = updatedCfg
             saveConfig(context, updatedCfg)
 
-            if (watchingChannel == null) {
+            if (activeLiveChannel == null) {
                 val firstLive = loaded.live.firstOrNull { !it.name.startsWith("#") } ?: loaded.live.firstOrNull()
                 if (firstLive != null) {
                     playEntry(firstLive, fullScreen = false)
@@ -1066,11 +1107,44 @@ fun UnicornTvApp() {
     }
 
     if (isFullScreenTv && watchingChannel != null) {
+        val currentPlaying = watchingChannel!!
+        val nextEpEntry = if (currentPlaying.kind == MediaKind.SERIES && bingeQueue.isNotEmpty() && bingeIndex + 1 < bingeQueue.size) {
+            bingeQueue[bingeIndex + 1]
+        } else {
+            null
+        }
+
         FullScreenCleanTvOverlay(
             player = tvPlayer,
-            onBackToGuide = {
+            nextEpisode = nextEpEntry,
+            onWatchNext = { next ->
+                val nextIdx = bingeIndex + 1
+                bingeIndex = nextIdx
+                if (next.kind == MediaKind.SERIES && next.episodeKey.isNotBlank()) {
+                    val seasonMatch = Regex("""S(\d+)E(\d+)""").find(next.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (seasonMatch != null) seriesSelectedSeason = seasonMatch
+                }
+                playEntry(next, fullScreen = true)
+            },
+            onBack = {
                 isFullScreenTv = false
-                selectedSection = TvSection.GUIDE
+                when (currentPlaying.kind) {
+                    MediaKind.MOVIE -> {
+                        tvPlayer.pause()
+                        selectedSection = TvSection.MOVIES
+                    }
+                    MediaKind.SERIES -> {
+                        tvPlayer.pause()
+                        selectedSection = TvSection.SERIES
+                    }
+                    MediaKind.DVR -> {
+                        tvPlayer.pause()
+                        selectedSection = TvSection.DVR
+                    }
+                    MediaKind.LIVE -> {
+                        selectedSection = TvSection.GUIDE
+                    }
+                }
             }
         )
         return
@@ -1111,18 +1185,23 @@ fun UnicornTvApp() {
                         .focusable()
                         .background(
                             when {
+                                isFocused -> Color(0xFF6D28D9)
                                 isSelected -> Color(0xFFD946EF)
-                                isFocused -> Color(0xFF4C1D95)
                                 else -> Color(0xFF220E47)
                             },
                             RoundedCornerShape(11.dp)
                         )
                         .border(
-                            width = if (isFocused || isSelected) 2.dp else 1.dp,
+                            width = if (isFocused) 3.dp else if (isSelected) 2.dp else 1.dp,
                             color = if (isFocused) Color(0xFF38BDF8) else Color(0xFF7E22CE),
                             shape = RoundedCornerShape(11.dp)
                         )
-                        .clickable { selectedSection = section },
+                        .clickable {
+                            selectedSection = section
+                            if (section == TvSection.GUIDE) {
+                                activeLiveChannel?.let { playEntry(it, fullScreen = false) }
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1200,7 +1279,7 @@ fun UnicornTvApp() {
                 TvSection.GUIDE -> TiviMateStyleGuidePane(
                     channels = catalog.live,
                     epgTimeline = catalog.epgTimeline,
-                    watchingChannel = watchingChannel,
+                    watchingChannel = activeLiveChannel ?: watchingChannel,
                     player = tvPlayer,
                     previewError = streamError,
                     activeRecordingLabel = activeRecordingLabel,
@@ -1227,18 +1306,44 @@ fun UnicornTvApp() {
                     items = catalog.movies,
                     imdbApiKey = config.imdbApiKey,
                     isSeries = false,
+                    selectedCategory = movieCategory,
+                    onSelectedCategoryChange = { movieCategory = it },
+                    searchQuery = movieSearch,
+                    onSearchQueryChange = { movieSearch = it },
+                    selectedPreviewEntry = movieSelectedEntry,
+                    onSelectedPreviewEntryChange = { movieSelectedEntry = it },
+                    selectedSeason = 1,
+                    onSelectedSeasonChange = {},
+                    watchedEpisodeIds = emptySet(),
+                    onToggleEpisodeWatched = { _, _ -> },
                     emptyText = "No VOD movies loaded yet. Check Setup or update your active playlist.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
-                    onPlayEntry = { playEntry(it, fullScreen = true) }
+                    onPlayEntry = { playEntry(it, fullScreen = true) },
+                    onPlayEpisodeWithQueue = { entry, _, _ -> playEntry(entry, fullScreen = true) }
                 )
 
                 TvSection.SERIES -> CategorizedBrowserPane(
                     items = catalog.series,
                     imdbApiKey = config.imdbApiKey,
                     isSeries = true,
+                    selectedCategory = seriesCategory,
+                    onSelectedCategoryChange = { seriesCategory = it },
+                    searchQuery = seriesSearch,
+                    onSearchQueryChange = { seriesSearch = it },
+                    selectedPreviewEntry = seriesSelectedEntry,
+                    onSelectedPreviewEntryChange = { seriesSelectedEntry = it },
+                    selectedSeason = seriesSelectedSeason,
+                    onSelectedSeasonChange = { seriesSelectedSeason = it },
+                    watchedEpisodeIds = watchedEpisodeIds,
+                    onToggleEpisodeWatched = { epKey, force -> toggleEpisodeWatched(epKey, force) },
                     emptyText = "No TV series loaded yet. Add a playlist in Setup.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
-                    onPlayEntry = { playEntry(it, fullScreen = true) }
+                    onPlayEntry = { playEntry(it, fullScreen = true) },
+                    onPlayEpisodeWithQueue = { entry, queue, idx ->
+                        bingeQueue = queue
+                        bingeIndex = idx
+                        playEntry(entry, fullScreen = true)
+                    }
                 )
 
                 TvSection.DVR -> DvrManagerPane(
@@ -1309,9 +1414,20 @@ fun UnicornTvApp() {
                     items = catalog.live.take(300),
                     imdbApiKey = "",
                     isSeries = false,
+                    selectedCategory = "All",
+                    onSelectedCategoryChange = {},
+                    searchQuery = "",
+                    onSearchQueryChange = {},
+                    selectedPreviewEntry = null,
+                    onSelectedPreviewEntryChange = {},
+                    selectedSeason = 1,
+                    onSelectedSeasonChange = {},
+                    watchedEpisodeIds = emptySet(),
+                    onToggleEpisodeWatched = { _, _ -> },
                     emptyText = "No channels available yet.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
-                    onPlayEntry = { playEntry(it, fullScreen = true) }
+                    onPlayEntry = { playEntry(it, fullScreen = true) },
+                    onPlayEpisodeWithQueue = { entry, _, _ -> playEntry(entry, fullScreen = true) }
                 )
             }
         }
@@ -1321,9 +1437,11 @@ fun UnicornTvApp() {
 @Composable
 private fun FullScreenCleanTvOverlay(
     player: ExoPlayer,
-    onBackToGuide: () -> Unit
+    nextEpisode: MediaEntry?,
+    onWatchNext: (MediaEntry) -> Unit,
+    onBack: () -> Unit
 ) {
-    BackHandler { onBackToGuide() }
+    BackHandler { onBack() }
 
     Box(
         modifier = Modifier
@@ -1344,6 +1462,31 @@ private fun FullScreenCleanTvOverlay(
             update = { view -> view.player = player },
             modifier = Modifier.fillMaxSize()
         )
+
+        if (nextEpisode != null) {
+            var nextFocused by remember { mutableStateOf(false) }
+            Button(
+                onClick = { onWatchNext(nextEpisode) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (nextFocused) Color(0xFFD946EF) else Color(0xCC24104A)
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 24.dp, bottom = 76.dp)
+                    .onFocusChanged { nextFocused = it.isFocused }
+                    .border(
+                        width = if (nextFocused) 3.dp else 1.5.dp,
+                        color = Color(0xFF38BDF8),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+            ) {
+                Text(
+                    text = "Next Episode →",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
     }
 }
 
@@ -1489,7 +1632,6 @@ private fun TiviMateStyleGuidePane(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-        // Top TiviMate-style Preview + Programme Synopsis + Playback/DVR Controls + Search
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
@@ -1652,7 +1794,6 @@ private fun TiviMateStyleGuidePane(
             }
         }
 
-        // Day Selector + Time Lookahead Scrubbing Controls (-2h / Now / +2h)
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1699,7 +1840,6 @@ private fun TiviMateStyleGuidePane(
             }
         }
 
-        // Bottom: Categories + TiviMate-Style Channel Logos & 4-Hour Timeline Grid
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1717,14 +1857,14 @@ private fun TiviMateStyleGuidePane(
                             .focusable()
                             .background(
                                 when {
+                                    focused -> Color(0xFF6D28D9)
                                     active -> Color(0xFFD946EF)
-                                    focused -> Color(0xFF4C1D95)
                                     else -> Color(0xFF210D44)
                                 },
                                 RoundedCornerShape(8.dp)
                             )
                             .border(
-                                width = if (focused) 2.dp else 0.dp,
+                                width = if (focused) 3.dp else 0.dp,
                                 color = Color(0xFF38BDF8),
                                 shape = RoundedCornerShape(8.dp)
                             )
@@ -1732,9 +1872,9 @@ private fun TiviMateStyleGuidePane(
                             .padding(horizontal = 10.dp, vertical = 9.dp)
                     ) {
                         Text(
-                            text = cat,
+                            text = if (focused) "▶ $cat" else cat,
                             color = Color.White,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1786,14 +1926,14 @@ private fun TiviMateStyleGuidePane(
                                 .focusable()
                                 .background(
                                     when {
-                                        focused -> Color(0xFF3B1976)
+                                        focused -> Color(0xFF5B21B6)
                                         isWatching -> Color(0xFF2D145C)
                                         else -> Color(0xFF24104A)
                                     },
                                     RoundedCornerShape(8.dp)
                                 )
                                 .border(
-                                    width = if (focused || isBrowsed) 2.dp else if (isWatching) 1.5.dp else 1.dp,
+                                    width = if (focused) 3.dp else if (isWatching || isBrowsed) 2.dp else 1.dp,
                                     color = if (focused) Color(0xFF38BDF8) else if (isWatching) Color(0xFFD946EF) else Color(0xFF4C1D95),
                                     shape = RoundedCornerShape(8.dp)
                                 )
@@ -2056,12 +2196,17 @@ private fun CustomizableMultiViewPane(
                         var focused by remember { mutableStateOf(false) }
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (focused) Color(0xFF3B1976) else Color(0xFF24104A)
+                                containerColor = if (focused) Color(0xFF5B21B6) else Color(0xFF24104A)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged { focused = it.isFocused }
                                 .focusable()
+                                .border(
+                                    width = if (focused) 3.dp else 1.dp,
+                                    color = if (focused) Color(0xFF38BDF8) else Color(0xFF4C1D95),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
                                 .clickable {
                                     tileErrors.remove(targetSlot)
                                     slotChannels[targetSlot] = entry
@@ -2242,9 +2387,20 @@ private fun CategorizedBrowserPane(
     items: List<MediaEntry>,
     imdbApiKey: String,
     isSeries: Boolean,
+    selectedCategory: String,
+    onSelectedCategoryChange: (String) -> Unit,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    selectedPreviewEntry: MediaEntry?,
+    onSelectedPreviewEntryChange: (MediaEntry?) -> Unit,
+    selectedSeason: Int,
+    onSelectedSeasonChange: (Int) -> Unit,
+    watchedEpisodeIds: Set<String>,
+    onToggleEpisodeWatched: (String, Boolean?) -> Unit,
     emptyText: String,
     onGoToSetup: () -> Unit,
-    onPlayEntry: (MediaEntry) -> Unit
+    onPlayEntry: (MediaEntry) -> Unit,
+    onPlayEpisodeWithQueue: (MediaEntry, List<MediaEntry>, Int) -> Unit
 ) {
     if (items.isEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2256,28 +2412,27 @@ private fun CategorizedBrowserPane(
         return
     }
 
-    var searchQuery by remember { mutableStateOf("") }
     val categories = remember(items) {
         listOf("All (${items.size})") + items.map { it.category }.distinct()
     }
-    var selectedCategory by remember(categories) { mutableStateOf(categories.first()) }
+    val effectiveCategory = remember(categories, selectedCategory) {
+        if (selectedCategory == "All" || !categories.contains(selectedCategory)) categories.first()
+        else selectedCategory
+    }
 
-    val filtered = remember(items, selectedCategory, searchQuery) {
-        val byCat = if (selectedCategory.startsWith("All (")) items
-        else items.filter { it.category == selectedCategory }
+    val filtered = remember(items, effectiveCategory, searchQuery) {
+        val byCat = if (effectiveCategory.startsWith("All (")) items
+        else items.filter { it.category == effectiveCategory }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) byCat else byCat.filter { it.name.lowercase().contains(q) }
     }
 
-    var focusedEntry by remember(filtered) { mutableStateOf(filtered.firstOrNull()) }
-    var selectedPreviewEntry by remember(filtered) { mutableStateOf<MediaEntry?>(null) }
+    var focusedEntry by remember(filtered) { mutableStateOf(selectedPreviewEntry ?: filtered.firstOrNull()) }
     val imdbCache = remember { mutableStateMapOf<String, ImDbMetadata?>() }
     val posterCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     var isLoadingImDb by remember { mutableStateOf(false) }
 
-    // Series Seasons & Episodes state
     var episodesList by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
-    var selectedSeason by remember { mutableStateOf(1) }
     var isLoadingEpisodes by remember { mutableStateOf(false) }
 
     val activeDetailTarget = selectedPreviewEntry ?: focusedEntry
@@ -2308,7 +2463,10 @@ private fun CategorizedBrowserPane(
             isLoadingEpisodes = true
             val loadedEps = fetchSeriesEpisodes(seriesTarget.streamUrl)
             episodesList = loadedEps
-            selectedSeason = loadedEps.firstOrNull()?.season ?: 1
+            val availableSeasons = loadedEps.map { it.season }.distinct().sorted()
+            if (availableSeasons.isNotEmpty() && !availableSeasons.contains(selectedSeason)) {
+                onSelectedSeasonChange(availableSeasons.first())
+            }
             isLoadingEpisodes = false
         } else {
             episodesList = emptyList()
@@ -2324,7 +2482,7 @@ private fun CategorizedBrowserPane(
                 .fillMaxHeight()
         ) {
             items(categories) { cat ->
-                val active = cat == selectedCategory
+                val active = cat == effectiveCategory
                 var focused by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
@@ -2333,27 +2491,27 @@ private fun CategorizedBrowserPane(
                         .focusable()
                         .background(
                             when {
+                                focused -> Color(0xFF6D28D9)
                                 active -> Color(0xFFD946EF)
-                                focused -> Color(0xFF4C1D95)
                                 else -> Color(0xFF210D44)
                             },
                             RoundedCornerShape(8.dp)
                         )
                         .border(
-                            width = if (focused) 2.dp else 0.dp,
+                            width = if (focused) 3.dp else 0.dp,
                             color = Color(0xFF38BDF8),
                             shape = RoundedCornerShape(8.dp)
                         )
                         .clickable {
-                            selectedPreviewEntry = null
-                            selectedCategory = cat
+                            onSelectedPreviewEntryChange(null)
+                            onSelectedCategoryChange(cat)
                         }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = cat,
+                        text = if (focused) "▶ $cat" else cat,
                         color = Color.White,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2369,7 +2527,7 @@ private fun CategorizedBrowserPane(
         ) {
             TvInputField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
+                onValueChange = onSearchQueryChange,
                 label = "Search Titles",
                 imeAction = ImeAction.Search,
                 modifier = Modifier.fillMaxWidth()
@@ -2385,8 +2543,8 @@ private fun CategorizedBrowserPane(
                     Card(
                         colors = CardDefaults.cardColors(
                             containerColor = when {
-                                focused -> Color(0xFF3B1976)
-                                isClickedPreview -> Color(0xFF2D145C)
+                                focused -> Color(0xFF5B21B6)
+                                isClickedPreview -> Color(0xFF3B1976)
                                 else -> Color(0xFF24104A)
                             }
                         ),
@@ -2400,26 +2558,26 @@ private fun CategorizedBrowserPane(
                             }
                             .focusable()
                             .border(
-                                width = if (focused || isClickedPreview) 2.dp else 1.dp,
-                                color = if (focused) Color(0xFF38BDF8) else if (isClickedPreview) Color(0xFFD946EF) else Color(0xFF4C1D95),
+                                width = if (focused) 3.dp else if (isClickedPreview) 2.dp else 1.dp,
+                                color = if (focused) Color(0xFF38BDF8) else if (isClickedPreview) Color(0xFFFACC15) else Color(0xFF4C1D95),
                                 shape = RoundedCornerShape(10.dp)
                             )
                             .clickable {
                                 focusedEntry = entry
-                                selectedPreviewEntry = entry
+                                onSelectedPreviewEntryChange(entry)
                             }
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = entry.name,
-                                color = Color.White,
+                                text = if (focused) "▶ ${entry.name}" else entry.name,
+                                color = if (focused) Color(0xFFFACC15) else Color.White,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = entry.category,
-                                color = Color(0xFF67E8F9),
+                                color = if (focused) Color.White else Color(0xFF67E8F9),
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -2439,7 +2597,7 @@ private fun CategorizedBrowserPane(
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
-                    .width(370.dp)
+                    .width(385.dp)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
             ) {
@@ -2555,7 +2713,7 @@ private fun CategorizedBrowserPane(
                                 }
                                 if (selectedPreviewEntry != null) {
                                     Button(
-                                        onClick = { selectedPreviewEntry = null },
+                                        onClick = { onSelectedPreviewEntryChange(null) },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976))
                                     ) {
                                         Text("Back")
@@ -2563,10 +2721,9 @@ private fun CategorizedBrowserPane(
                                 }
                             }
                         } else {
-                            // Series Season & Episode Picker
                             if (selectedPreviewEntry == null) {
                                 Button(
-                                    onClick = { selectedPreviewEntry = activeDetailTarget },
+                                    onClick = { onSelectedPreviewEntryChange(activeDetailTarget) },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Browse Seasons & Episodes")
@@ -2582,11 +2739,23 @@ private fun CategorizedBrowserPane(
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         items(seasons) { sNum ->
                                             val activeSeason = selectedSeason == sNum
+                                            var seasonFocused by remember { mutableStateOf(false) }
                                             Button(
-                                                onClick = { selectedSeason = sNum },
+                                                onClick = { onSelectedSeasonChange(sNum) },
                                                 colors = ButtonDefaults.buttonColors(
-                                                    containerColor = if (activeSeason) Color(0xFFD946EF) else Color(0xFF3B1976)
+                                                    containerColor = when {
+                                                        seasonFocused -> Color(0xFF6D28D9)
+                                                        activeSeason -> Color(0xFFD946EF)
+                                                        else -> Color(0xFF3B1976)
+                                                    }
                                                 ),
+                                                modifier = Modifier
+                                                    .onFocusChanged { seasonFocused = it.isFocused }
+                                                    .border(
+                                                        width = if (seasonFocused) 3.dp else 0.dp,
+                                                        color = Color(0xFF38BDF8),
+                                                        shape = RoundedCornerShape(20.dp)
+                                                    ),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                             ) {
                                                 Text("Season $sNum", style = MaterialTheme.typography.labelSmall)
@@ -2594,31 +2763,60 @@ private fun CategorizedBrowserPane(
                                         }
                                     }
 
+                                    val fullQueue = remember(episodesList, activeDetailTarget) {
+                                        episodesList.map { ep ->
+                                            val epKey = "${activeDetailTarget.id}_S${ep.season}E${ep.episodeNum}_${ep.id}"
+                                            activeDetailTarget.copy(
+                                                id = "${activeDetailTarget.id}_${ep.id}",
+                                                name = "${activeDetailTarget.name} - S${"%02d".format(ep.season)}E${"%02d".format(ep.episodeNum)} ${ep.title}",
+                                                streamUrl = ep.streamUrl,
+                                                kind = MediaKind.SERIES,
+                                                seriesBaseName = activeDetailTarget.name,
+                                                episodeKey = epKey
+                                            )
+                                        }
+                                    }
+
                                     val seasonEpisodes = episodesList.filter { it.season == selectedSeason }
                                     seasonEpisodes.forEach { ep ->
+                                        val episodeKey = "${activeDetailTarget.id}_S${ep.season}E${ep.episodeNum}_${ep.id}"
+                                        val isWatched = watchedEpisodeIds.contains(episodeKey)
+                                        var epFocused by remember { mutableStateOf(false) }
+                                        val queueIdx = fullQueue.indexOfFirst { it.episodeKey == episodeKey }.coerceAtLeast(0)
+
                                         Card(
-                                            colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = when {
+                                                    epFocused -> Color(0xFF5B21B6)
+                                                    isWatched -> Color(0xFF172554)
+                                                    else -> Color(0xFF24104A)
+                                                }
+                                            ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable {
-                                                    onPlayEntry(
-                                                        activeDetailTarget.copy(
-                                                            name = "${activeDetailTarget.name} - S${"%02d".format(ep.season)}E${"%02d".format(ep.episodeNum)} ${ep.title}",
-                                                            streamUrl = ep.streamUrl,
-                                                            kind = MediaKind.SERIES
-                                                        )
-                                                    )
-                                                }
+                                                .onFocusChanged { epFocused = it.isFocused }
+                                                .border(
+                                                    width = if (epFocused) 3.dp else 1.dp,
+                                                    color = if (epFocused) Color(0xFF38BDF8) else if (isWatched) Color(0xFF4ADE80) else Color(0xFF4C1D95),
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
                                         ) {
                                             Row(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier.fillMaxWidth().padding(10.dp)
                                             ) {
-                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 6.dp)
+                                                        .clickable {
+                                                            onPlayEpisodeWithQueue(fullQueue[queueIdx], fullQueue, queueIdx)
+                                                        }
+                                                ) {
                                                     Text(
-                                                        text = "E${"%02d".format(ep.episodeNum)} • ${ep.title}",
-                                                        color = Color.White,
+                                                        text = "${if (epFocused) "▶ " else ""}${if (isWatched) "✓ " else ""}E${"%02d".format(ep.episodeNum)} • ${ep.title}",
+                                                        color = if (epFocused) Color(0xFFFACC15) else if (isWatched) Color(0xFF4ADE80) else Color.White,
                                                         fontWeight = FontWeight.SemiBold,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
@@ -2633,19 +2831,25 @@ private fun CategorizedBrowserPane(
                                                         )
                                                     }
                                                 }
-                                                Button(
-                                                    onClick = {
-                                                        onPlayEntry(
-                                                            activeDetailTarget.copy(
-                                                                name = "${activeDetailTarget.name} - S${"%02d".format(ep.season)}E${"%02d".format(ep.episodeNum)} ${ep.title}",
-                                                                streamUrl = ep.streamUrl,
-                                                                kind = MediaKind.SERIES
-                                                            )
-                                                        )
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                ) {
-                                                    Text("▶", style = MaterialTheme.typography.labelSmall)
+
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Button(
+                                                        onClick = { onToggleEpisodeWatched(episodeKey, null) },
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = if (isWatched) Color(0xFF15803D) else Color(0xFF3B1976)
+                                                        ),
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(if (isWatched) "✓" else "○", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                    Button(
+                                                        onClick = {
+                                                            onPlayEpisodeWithQueue(fullQueue[queueIdx], fullQueue, queueIdx)
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("▶", style = MaterialTheme.typography.labelSmall)
+                                                    }
                                                 }
                                             }
                                         }
@@ -2653,11 +2857,11 @@ private fun CategorizedBrowserPane(
                                 }
 
                                 Button(
-                                    onClick = { selectedPreviewEntry = null },
+                                    onClick = { onSelectedPreviewEntryChange(null) },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Back")
+                                    Text("Back to Series List")
                                 }
                             }
                         }
