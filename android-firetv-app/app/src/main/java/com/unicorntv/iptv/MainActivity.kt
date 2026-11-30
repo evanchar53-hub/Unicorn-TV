@@ -1,6 +1,7 @@
 package com.unicorntv.iptv
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -40,6 +41,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -444,7 +446,7 @@ private suspend fun fetchImageBitmap(urlStr: String): ImageBitmap? = withContext
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
             BufferedInputStream(conn.inputStream, 32768).use { input ->
-                val opts = BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
+                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
                 BitmapFactory.decodeStream(input, null, opts)?.asImageBitmap()
             }
         } finally {
