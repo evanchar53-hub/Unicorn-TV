@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,6 +112,7 @@ data class IptvConfig(
     val activePlaylistId: String = "",
     val imdbApiKey: String = DEFAULT_OMDB_API_KEY,
     val playIntroOnStart: Boolean = true,
+    val autoPlayNextEpisode: Boolean = true,
     val maxHeightPx: Int = 720,
     val bufferSeconds: Int = 15,
     val maxResolutionLabel: String = "1080p",
@@ -299,6 +301,7 @@ private fun loadConfig(context: Context): IptvConfig {
         activePlaylistId = activeId,
         imdbApiKey = savedKey.ifEmpty { DEFAULT_OMDB_API_KEY },
         playIntroOnStart = prefs.getBoolean("play_intro", true),
+        autoPlayNextEpisode = prefs.getBoolean("auto_play_next_episode", true),
         maxHeightPx = prefs.getInt("max_height_px", 720),
         bufferSeconds = prefs.getInt("buffer_seconds", 15),
         maxResolutionLabel = prefs.getString("max_resolution_label", "1080p") ?: "1080p",
@@ -313,6 +316,7 @@ private fun saveConfig(context: Context, config: IptvConfig) {
         .putString("active_playlist_id", config.activePlaylistId)
         .putString("imdb_api_key", config.imdbApiKey.trim().ifEmpty { DEFAULT_OMDB_API_KEY })
         .putBoolean("play_intro", config.playIntroOnStart)
+        .putBoolean("auto_play_next_episode", config.autoPlayNextEpisode)
         .putInt("max_height_px", config.maxHeightPx)
         .putInt("buffer_seconds", config.bufferSeconds)
         .putString("max_resolution_label", config.maxResolutionLabel)
@@ -890,12 +894,16 @@ fun UnicornTvApp() {
     var activeLiveChannel by remember { mutableStateOf<MediaEntry?>(null) }
     var isFullScreenTv by remember { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
+    var episodeEndedTrigger by remember { mutableIntStateOf(0) }
 
     // Binge-watch episode queue state
     var bingeQueue by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
-    var bingeIndex by remember { mutableStateOf(0) }
+    var bingeIndex by remember { mutableIntStateOf(0) }
 
     var watchedEpisodeIds by remember { mutableStateOf(loadWatchedEpisodeIds(context)) }
+
+    // Guide category & scroll state preserved across channel surfing
+    var guideCategory by remember { mutableStateOf("All") }
 
     var movieCategory by remember { mutableStateOf("All") }
     var movieSearch by remember { mutableStateOf("") }
@@ -904,7 +912,7 @@ fun UnicornTvApp() {
     var seriesCategory by remember { mutableStateOf("All") }
     var seriesSearch by remember { mutableStateOf("") }
     var seriesSelectedEntry by remember { mutableStateOf<MediaEntry?>(null) }
-    var seriesSelectedSeason by remember { mutableStateOf(1) }
+    var seriesSelectedSeason by remember { mutableIntStateOf(1) }
 
     var recordingJob by remember { mutableStateOf<Job?>(null) }
     var activeRecordingLabel by remember { mutableStateOf<String?>(null) }
@@ -1013,6 +1021,12 @@ fun UnicornTvApp() {
             override fun onPlayerError(error: PlaybackException) {
                 streamError = error.errorCodeName
             }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    episodeEndedTrigger++
+                }
+            }
         }
         tvPlayer.addListener(listener)
         onDispose {
@@ -1117,6 +1131,8 @@ fun UnicornTvApp() {
         FullScreenCleanTvOverlay(
             player = tvPlayer,
             nextEpisode = nextEpEntry,
+            autoPlayNextEnabled = config.autoPlayNextEpisode,
+            episodeEndedTrigger = episodeEndedTrigger,
             onWatchNext = { next ->
                 val nextIdx = bingeIndex + 1
                 bingeIndex = nextIdx
@@ -1280,6 +1296,8 @@ fun UnicornTvApp() {
                     channels = catalog.live,
                     epgTimeline = catalog.epgTimeline,
                     watchingChannel = activeLiveChannel ?: watchingChannel,
+                    selectedCategory = guideCategory,
+                    onSelectedCategoryChange = { guideCategory = it },
                     player = tvPlayer,
                     previewError = streamError,
                     activeRecordingLabel = activeRecordingLabel,
@@ -1438,10 +1456,25 @@ fun UnicornTvApp() {
 private fun FullScreenCleanTvOverlay(
     player: ExoPlayer,
     nextEpisode: MediaEntry?,
+    autoPlayNextEnabled: Boolean,
+    episodeEndedTrigger: Int,
     onWatchNext: (MediaEntry) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
+
+    var autoCountdownSec by remember(nextEpisode?.id, episodeEndedTrigger) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(episodeEndedTrigger, nextEpisode?.id, autoPlayNextEnabled) {
+        if (episodeEndedTrigger > 0 && nextEpisode != null && autoPlayNextEnabled) {
+            for (sec in 5 downTo 1) {
+                autoCountdownSec = sec
+                delay(1000L)
+            }
+            autoCountdownSec = null
+            onWatchNext(nextEpisode)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -1464,27 +1497,64 @@ private fun FullScreenCleanTvOverlay(
         )
 
         if (nextEpisode != null) {
-            var nextFocused by remember { mutableStateOf(false) }
-            Button(
-                onClick = { onWatchNext(nextEpisode) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (nextFocused) Color(0xFFD946EF) else Color(0xCC24104A)
-                ),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = 76.dp)
-                    .onFocusChanged { nextFocused = it.isFocused }
-                    .border(
-                        width = if (nextFocused) 3.dp else 1.5.dp,
-                        color = Color(0xFF38BDF8),
-                        shape = RoundedCornerShape(10.dp)
+            val countdown = autoCountdownSec
+            if (countdown != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xE61A0B38)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 76.dp)
+                        .border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Up Next in ${countdown}s...",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Button(
+                            onClick = {
+                                autoCountdownSec = null
+                                onWatchNext(nextEpisode)
+                            }
+                        ) {
+                            Text("Play Now")
+                        }
+                        Button(
+                            onClick = { autoCountdownSec = null },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976))
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            } else {
+                var nextFocused by remember { mutableStateOf(false) }
+                Button(
+                    onClick = { onWatchNext(nextEpisode) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (nextFocused) Color(0xFFD946EF) else Color(0xCC24104A)
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 76.dp)
+                        .onFocusChanged { nextFocused = it.isFocused }
+                        .border(
+                            width = if (nextFocused) 3.dp else 1.5.dp,
+                            color = Color(0xFF38BDF8),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                ) {
+                    Text(
+                        text = "Next Episode →",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
                     )
-            ) {
-                Text(
-                    text = "Next Episode →",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
+                }
             }
         }
     }
@@ -1535,6 +1605,8 @@ private fun TiviMateStyleGuidePane(
     channels: List<MediaEntry>,
     epgTimeline: Map<String, List<EpgSlot>>,
     watchingChannel: MediaEntry?,
+    selectedCategory: String,
+    onSelectedCategoryChange: (String) -> Unit,
     player: ExoPlayer,
     previewError: String?,
     activeRecordingLabel: String?,
@@ -1558,7 +1630,10 @@ private fun TiviMateStyleGuidePane(
     val categories = remember(channels) {
         listOf("All (${channels.size})") + channels.map { it.category }.distinct()
     }
-    var selectedCategory by remember(categories) { mutableStateOf(categories.first()) }
+    val effectiveCategory = remember(categories, selectedCategory) {
+        if (selectedCategory == "All" || !categories.contains(selectedCategory)) categories.first()
+        else selectedCategory
+    }
     val logoCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
     val nowMs = System.currentTimeMillis()
@@ -1578,8 +1653,8 @@ private fun TiviMateStyleGuidePane(
             Triple(dayOffset, label, startOfDay to endOfDay)
         }
     }
-    var selectedDayOffset by remember { mutableStateOf(0) }
-    var hourShift by remember { mutableStateOf(0) }
+    var selectedDayOffset by remember { mutableIntStateOf(0) }
+    var hourShift by remember { mutableIntStateOf(0) }
 
     val time24Fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val current24Time = time24Fmt.format(Date(nowMs))
@@ -1614,9 +1689,9 @@ private fun TiviMateStyleGuidePane(
         }
     }
 
-    val filtered = remember(channels, selectedCategory, searchQuery, epgTimeline) {
-        val byCat = if (selectedCategory.startsWith("All (")) channels
-        else channels.filter { it.category == selectedCategory }
+    val filtered = remember(channels, effectiveCategory, searchQuery, epgTimeline) {
+        val byCat = if (effectiveCategory.startsWith("All (")) channels
+        else channels.filter { it.category == effectiveCategory }
 
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) {
@@ -1628,6 +1703,30 @@ private fun TiviMateStyleGuidePane(
                     entry.category.lowercase().contains(q) ||
                     slots.any { it.title.lowercase().contains(q) }
             }
+        }
+    }
+
+    // Build visible window centered around anchorChannel so returning to the guide starts right at your active channel
+    val visibleChannels = remember(filtered, anchorChannel.id) {
+        val anchorIdx = filtered.indexOfFirst { it.id == anchorChannel.id }
+        if (anchorIdx <= 400) {
+            filtered.take(500)
+        } else {
+            val start = (anchorIdx - 25).coerceAtLeast(0)
+            filtered.subList(start, (start + 500).coerceAtMost(filtered.size))
+        }
+    }
+
+    val channelListState = rememberLazyListState()
+    val anchorFocusRequester = remember { FocusRequester() }
+
+    // Scroll directly to and focus the currently watching channel when entering the TV Guide
+    LaunchedEffect(anchorChannel.id, visibleChannels) {
+        val targetIdx = visibleChannels.indexOfFirst { it.id == anchorChannel.id }
+        if (targetIdx >= 0) {
+            channelListState.scrollToItem(targetIdx)
+            delay(80L)
+            runCatching { anchorFocusRequester.requestFocus() }
         }
     }
 
@@ -1848,7 +1947,7 @@ private fun TiviMateStyleGuidePane(
                     .fillMaxHeight()
             ) {
                 items(categories) { cat ->
-                    val active = cat == selectedCategory
+                    val active = cat == effectiveCategory
                     var focused by remember { mutableStateOf(false) }
                     Box(
                         modifier = Modifier
@@ -1868,7 +1967,7 @@ private fun TiviMateStyleGuidePane(
                                 color = Color(0xFF38BDF8),
                                 shape = RoundedCornerShape(8.dp)
                             )
-                            .clickable { selectedCategory = cat }
+                            .clickable { onSelectedCategoryChange(cat) }
                             .padding(horizontal = 10.dp, vertical = 9.dp)
                     ) {
                         Text(
@@ -1897,8 +1996,12 @@ private fun TiviMateStyleGuidePane(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
 
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
-                    items(filtered.take(500), key = { it.id + it.name }) { entry ->
+                LazyColumn(
+                    state = channelListState,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(visibleChannels, key = { it.id + it.name }) { entry ->
                         var focused by remember { mutableStateOf(false) }
                         val isWatching = anchorChannel.id == entry.id
                         val isBrowsed = browsedChannel.id == entry.id
@@ -1913,9 +2016,15 @@ private fun TiviMateStyleGuidePane(
                         val s3 = slotAt(col3Ms)
                         val s4 = slotAt(col4Ms)
 
+                        val rowModifier = if (isWatching) {
+                            Modifier.focusRequester(anchorFocusRequester)
+                        } else {
+                            Modifier
+                        }
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
+                            modifier = rowModifier
                                 .fillMaxWidth()
                                 .onFocusChanged { state ->
                                     focused = state.isFocused
@@ -1934,7 +2043,7 @@ private fun TiviMateStyleGuidePane(
                                 )
                                 .border(
                                     width = if (focused) 3.dp else if (isWatching || isBrowsed) 2.dp else 1.dp,
-                                    color = if (focused) Color(0xFF38BDF8) else if (isWatching) Color(0xFFD946EF) else Color(0xFF4C1D95),
+                                    color = if (focused) Color(0xFF38BDF8) else if (isWatching) Color(0xFFFACC15) else Color(0xFF4C1D95),
                                     shape = RoundedCornerShape(8.dp)
                                 )
                                 .clickable {
@@ -1951,7 +2060,7 @@ private fun TiviMateStyleGuidePane(
                                 ChannelLogoThumbnail(entry.logoUrl, entry.name, logoCache)
                                 Text(
                                     text = "${if (isWatching) "▶ " else ""}${entry.name}",
-                                    color = Color.White,
+                                    color = if (focused || isWatching) Color(0xFFFACC15) else Color.White,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -2142,13 +2251,13 @@ private fun CustomizableMultiViewPane(
         channels.filter { !it.name.trim().startsWith("#") }.ifEmpty { channels }
     }
 
-    var screenCount by remember { mutableStateOf(2) }
+    var screenCount by remember { mutableIntStateOf(2) }
     val slotChannels = remember {
         mutableStateListOf<MediaEntry?>().apply {
             repeat(4) { idx -> add(playableDefaults.getOrNull(idx)) }
         }
     }
-    var activeAudioIndex by remember { mutableStateOf(0) }
+    var activeAudioIndex by remember { mutableIntStateOf(0) }
     var pickingSlotIndex by remember { mutableStateOf<Int?>(null) }
     val tileErrors = remember { mutableStateMapOf<Int, String>() }
 
@@ -3036,7 +3145,7 @@ private fun SetupAndPlaylistsPane(
     var epgUrl by remember { mutableStateOf(initialProfile.epgUrl) }
     var updateOnStartup by remember { mutableStateOf(initialProfile.updateOnStartup) }
     var autoDailyUpdate by remember { mutableStateOf(initialProfile.autoDailyUpdate) }
-    var dailyUpdateHour by remember { mutableStateOf(initialProfile.dailyUpdateHour) }
+    var dailyUpdateHour by remember { mutableIntStateOf(initialProfile.dailyUpdateHour) }
 
     fun loadIntoEditor(p: PlaylistProfile) {
         editingId = p.id
@@ -3354,7 +3463,7 @@ private fun SpeedOptimizerPane(
     var pingMs by remember { mutableStateOf<Int?>(null) }
     var statusText by remember { mutableStateOf("Run a quick network check or tune playback buffers for your Fire TV connection.") }
 
-    var selectedBuffer by remember { mutableStateOf(bufferSeconds) }
+    var selectedBuffer by remember { mutableIntStateOf(bufferSeconds) }
     var selectedRes by remember { mutableStateOf(maxResolutionLabel) }
     var selectedLowLatency by remember { mutableStateOf(lowLatencyMode) }
 
@@ -3578,6 +3687,18 @@ private fun SettingsPane(
             Switch(
                 checked = config.playIntroOnStart,
                 onCheckedChange = { onUpdate(config.copy(playIntroOnStart = it)) }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Auto-Play Next Episode on Series End", color = Color.White)
+            Switch(
+                checked = config.autoPlayNextEpisode,
+                onCheckedChange = { onUpdate(config.copy(autoPlayNextEpisode = it)) }
             )
         }
 
