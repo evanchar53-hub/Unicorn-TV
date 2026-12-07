@@ -91,8 +91,18 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+import kotlin.math.abs
 
 private const val DEFAULT_OMDB_API_KEY = "b199483a"
+
+private val UnicornMidnightBg = Brush.horizontalGradient(
+    colors = listOf(Color(0xFF0A061A), Color(0xFF16103A), Color(0xFF0E1B3D))
+)
+private val UnicornCardSurface = Color(0xCC131434)
+private val UnicornElevatedSurface = Color(0xE61C1B47)
+private val UnicornCyanAccent = Color(0xFF22D3EE)
+private val UnicornMagentaAccent = Color(0xFFE879F9)
+private val UnicornGoldAccent = Color(0xFFFACC15)
 
 data class PlaylistProfile(
     val id: String = UUID.randomUUID().toString(),
@@ -115,7 +125,7 @@ data class IptvConfig(
     val playIntroOnStart: Boolean = true,
     val autoPlayNextEpisode: Boolean = true,
     val maxHeightPx: Int = 720,
-    val bufferSeconds: Int = 15,
+    val bufferSeconds: Int = 25,
     val maxResolutionLabel: String = "1080p",
     val lowLatencyMode: Boolean = false
 ) {
@@ -214,7 +224,6 @@ private fun saveFavoriteChannelIds(context: Context, ids: Set<String>) {
     prefs.edit().putStringSet("favorite_channel_ids", ids).apply()
 }
 
-// Map of ListName -> Set of unique media keys ("MOVIE:123" or "SERIES:456")
 private fun loadCustomMediaLists(context: Context): Map<String, Set<String>> {
     val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
     val raw = prefs.getString("custom_media_lists_json", "") ?: ""
@@ -400,7 +409,7 @@ private fun loadConfig(context: Context): IptvConfig {
         playIntroOnStart = prefs.getBoolean("play_intro", true),
         autoPlayNextEpisode = prefs.getBoolean("auto_play_next_episode", true),
         maxHeightPx = prefs.getInt("max_height_px", 720),
-        bufferSeconds = prefs.getInt("buffer_seconds", 15),
+        bufferSeconds = prefs.getInt("buffer_seconds", 25),
         maxResolutionLabel = prefs.getString("max_resolution_label", "1080p") ?: "1080p",
         lowLatencyMode = prefs.getBoolean("low_latency_mode", false)
     )
@@ -1022,7 +1031,7 @@ fun UnicornTvApp() {
     val tvPlayer = remember(config.bufferSeconds, config.maxHeightPx) {
         val bufferMs = (config.bufferSeconds * 1000).coerceIn(5000, 40000)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(bufferMs, bufferMs * 2, 1500, 2500)
+            .setBufferDurationsMs(bufferMs, bufferMs * 2, 2000, 3000)
             .build()
 
         ExoPlayer.Builder(context)
@@ -1076,6 +1085,12 @@ fun UnicornTvApp() {
 
     fun saveEpisodePlaybackCheckpoint(episodeKey: String, posMs: Long, durMs: Long) {
         if (episodeKey.isBlank() || posMs < 0L) return
+        val prevPos = episodePositionMap[episodeKey] ?: 0L
+        val nearEnd = durMs != C.TIME_UNSET && durMs > 0L && posMs >= durMs - 1000L
+        if (abs(posMs - prevPos) < 5000L && !nearEnd) {
+            return
+        }
+
         val nextPosMap = episodePositionMap.toMutableMap().apply {
             put(episodeKey, posMs)
         }
@@ -1097,11 +1112,11 @@ fun UnicornTvApp() {
         }
     }
 
-    LaunchedEffect(isFullScreenTv, watchingChannel?.episodeKey) {
+    LaunchedEffect(isFullScreenTv, watchingChannel?.episodeKey, watchingChannel?.kind) {
         val current = watchingChannel
         if (isFullScreenTv && current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
             while (true) {
-                delay(2000L)
+                delay(4000L)
                 saveEpisodePlaybackCheckpoint(current.episodeKey, tvPlayer.currentPosition, tvPlayer.duration)
             }
         }
@@ -1187,6 +1202,9 @@ fun UnicornTvApp() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_BUFFERING && watchingChannel?.kind == MediaKind.LIVE) {
+                    tvPlayer.playWhenReady = true
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     val current = watchingChannel
                     if (current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
@@ -1349,50 +1367,53 @@ fun UnicornTvApp() {
         return
     }
 
-    val nebulaBg = Brush.horizontalGradient(
-        colors = listOf(Color(0xFF14072B), Color(0xFF280D54), Color(0xFF1A0B38))
-    )
+    val clockFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val nowHeaderTime = clockFmt.format(Date())
 
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .background(nebulaBg)
+            .background(UnicornMidnightBg)
             .padding(14.dp)
     ) {
         Column(
             modifier = Modifier
-                .width(74.dp)
+                .width(82.dp)
                 .fillMaxHeight()
+                .background(UnicornCardSurface, RoundedCornerShape(14.dp))
+                .border(1.dp, Color(0x4422D3EE), RoundedCornerShape(14.dp))
+                .padding(vertical = 10.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             BrandLogoBadge()
             Text(
-                text = "UTV",
-                color = Color(0xFF38BDF8),
+                text = "UNICORN TV",
+                color = UnicornCyanAccent,
                 fontWeight = FontWeight.ExtraBold,
-                style = MaterialTheme.typography.titleSmall
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
             )
             TvSection.entries.forEach { section ->
                 val isSelected = selectedSection == section
                 var isFocused by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(46.dp)
                         .onFocusChanged { isFocused = it.isFocused }
                         .focusable()
                         .background(
                             when {
-                                isFocused -> Color(0xFF6D28D9)
-                                isSelected -> Color(0xFFD946EF)
-                                else -> Color(0xFF220E47)
+                                isFocused -> Color(0xFF1D4ED8)
+                                isSelected -> Color(0xFF7E22CE)
+                                else -> Color(0xFF18153B)
                             },
                             RoundedCornerShape(11.dp)
                         )
                         .border(
                             width = if (isFocused) 3.dp else if (isSelected) 2.dp else 1.dp,
-                            color = if (isFocused) Color(0xFF38BDF8) else Color(0xFF7E22CE),
+                            color = if (isFocused) UnicornCyanAccent else if (isSelected) UnicornMagentaAccent else Color(0xFF3B2F7A),
                             shape = RoundedCornerShape(11.dp)
                         )
                         .clickable {
@@ -1406,14 +1427,14 @@ fun UnicornTvApp() {
                     Icon(
                         imageVector = section.icon,
                         contentDescription = section.title,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        tint = if (isFocused) UnicornGoldAccent else Color.White,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.width(18.dp))
+        Spacer(modifier = Modifier.width(16.dp))
 
         Column(
             modifier = Modifier
@@ -1421,17 +1442,38 @@ fun UnicornTvApp() {
                 .fillMaxHeight()
         ) {
             val activeName = config.activePlaylist?.name ?: "No Playlist"
-            Text(
-                text = "Unicorn TV — ${selectedSection.title}",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.headlineSmall
-            )
-            Text(
-                text = "Active: $activeName  •  Live: ${catalog.live.size}  •  Movies: ${catalog.movies.size}  •  Series: ${catalog.series.size}  •  EPG: ${catalog.epgTimeline.size}",
-                color = Color(0xFF67E8F9),
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Unicorn TV — ${selectedSection.title}",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        text = "Active: $activeName  •  Live: ${catalog.live.size}  •  Movies: ${catalog.movies.size}  •  Series: ${catalog.series.size}  •  EPG: ${catalog.epgTimeline.size}",
+                        color = Color(0xFF67E8F9),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xFF181B44), RoundedCornerShape(8.dp))
+                        .border(1.dp, Color(0x6622D3EE), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = nowHeaderTime,
+                        color = UnicornCyanAccent,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
 
             when (selectedSection) {
@@ -1658,18 +1700,21 @@ private fun FavoritesChannelsPane(
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleMedium
             )
-            Button(onClick = onGoToGuide) {
+            Button(
+                onClick = onGoToGuide,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8))
+            ) {
                 Text("Browse TV Guide to Add ★")
             }
         }
 
         if (channels.isEmpty()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "No favorite channels saved yet. Open the TV Guide and tap ★ on any channel for quick access here.",
+                    text = "No favorite channels saved yet. Open the TV Guide and tap ★ Fav on any channel for quick access here.",
                     color = Color(0xFFCBD5E1),
                     modifier = Modifier.padding(14.dp)
                 )
@@ -1680,7 +1725,7 @@ private fun FavoritesChannelsPane(
                     var focused by remember { mutableStateOf(false) }
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = if (focused) Color(0xFF5B21B6) else Color(0xFF24104A)
+                            containerColor = if (focused) Color(0xFF1E296B) else UnicornCardSurface
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1688,7 +1733,7 @@ private fun FavoritesChannelsPane(
                             .focusable()
                             .border(
                                 width = if (focused) 3.dp else 1.dp,
-                                color = if (focused) Color(0xFF38BDF8) else Color(0xFF4C1D95),
+                                color = if (focused) UnicornCyanAccent else Color(0xFF3B2F7A),
                                 shape = RoundedCornerShape(10.dp)
                             )
                             .clickable { onPlayChannel(ch) }
@@ -1706,8 +1751,8 @@ private fun FavoritesChannelsPane(
                                 ChannelLogoThumbnail(ch.logoUrl, ch.name, logoCache)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (focused) "▶ ${ch.name}" else ch.name,
-                                        color = if (focused) Color(0xFFFACC15) else Color.White,
+                                        text = if (focused) "▶ ★ ${ch.name}" else "★ ${ch.name}",
+                                        color = if (focused) UnicornGoldAccent else Color.White,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1723,7 +1768,10 @@ private fun FavoritesChannelsPane(
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { onPlayChannel(ch) }) {
+                                Button(
+                                    onClick = { onPlayChannel(ch) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
+                                ) {
                                     Text("▶ Watch")
                                 }
                                 Button(
@@ -1809,11 +1857,11 @@ private fun FullScreenCleanTvOverlay(
             val countdown = autoCountdownSec
             if (countdown != null) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xE61A0B38)),
+                    colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 24.dp, bottom = 76.dp)
-                        .border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(12.dp))
+                        .border(2.dp, UnicornCyanAccent, RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1829,13 +1877,14 @@ private fun FullScreenCleanTvOverlay(
                             onClick = {
                                 autoCountdownSec = null
                                 onWatchNext(nextEpisode)
-                            }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
                         ) {
                             Text("Play Now")
                         }
                         Button(
                             onClick = { autoCountdownSec = null },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976))
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF312E81))
                         ) {
                             Text("Cancel")
                         }
@@ -1846,15 +1895,15 @@ private fun FullScreenCleanTvOverlay(
                 Button(
                     onClick = { onWatchNext(nextEpisode) },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (nextFocused) Color(0xFFD946EF) else Color(0xCC24104A)
+                        containerColor = if (nextFocused) Color(0xFF7E22CE) else UnicornElevatedSurface
                     ),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 24.dp, bottom = 76.dp)
                         .onFocusChanged { nextFocused = it.isFocused }
                         .border(
-                            width = if (nextFocused) 3.dp else 1.5.dp,
-                            color = Color(0xFF38BDF8),
+                            width = if (nextFocused) 3.dp else 2.dp,
+                            color = if (nextFocused) UnicornCyanAccent else UnicornMagentaAccent,
                             shape = RoundedCornerShape(10.dp)
                         )
                 ) {
@@ -1884,8 +1933,8 @@ private fun ChannelLogoThumbnail(logoUrl: String, channelName: String, logoCache
         modifier = Modifier
             .size(34.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF14072B))
-            .border(1.dp, Color(0xFF6D28D9), RoundedCornerShape(6.dp))
+            .background(Color(0xFF0B0D26))
+            .border(1.dp, Color(0x6622D3EE), RoundedCornerShape(6.dp))
     ) {
         if (bmp != null) {
             Image(
@@ -1901,7 +1950,7 @@ private fun ChannelLogoThumbnail(logoUrl: String, channelName: String, logoCache
                 .uppercase()
             Text(
                 text = initials,
-                color = Color(0xFF38BDF8),
+                color = UnicornCyanAccent,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -1929,7 +1978,7 @@ private fun TiviMateStyleGuidePane(
 ) {
     if (channels.isEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("No live channels loaded yet. Add or sync a playlist in Setup.", color = Color(0xFFFBBF24))
+            Text("No live channels loaded yet. Add or sync a playlist in Setup.", color = UnicornGoldAccent)
             Button(onClick = onGoToSetup) {
                 Text("Go to IPTV & EPG Setup")
             }
@@ -2033,7 +2082,6 @@ private fun TiviMateStyleGuidePane(
     val channelListState = rememberLazyListState()
     var lastScrolledAnchorId by remember { mutableStateOf("") }
 
-    // Scroll to the active channel when entering the guide, without hijacking D-pad focus away from your active category
     LaunchedEffect(anchorChannel.id, effectiveCategory, visibleChannels) {
         val key = "${effectiveCategory}_${anchorChannel.id}"
         if (key != lastScrolledAnchorId) {
@@ -2050,15 +2098,18 @@ private fun TiviMateStyleGuidePane(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(165.dp)
+                .height(168.dp)
+                .background(UnicornCardSurface, RoundedCornerShape(12.dp))
+                .border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
+                .padding(8.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .width(275.dp)
+                    .width(268.dp)
                     .fillMaxHeight()
                     .background(Color.Black, RoundedCornerShape(10.dp))
-                    .border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                    .border(2.dp, UnicornCyanAccent, RoundedCornerShape(10.dp))
                     .clickable { onTuneAndWatchFullScreen(anchorChannel) }
             ) {
                 if (previewError == null) {
@@ -2080,6 +2131,15 @@ private fun TiviMateStyleGuidePane(
                         color = Color(0xFFCBD5E1),
                         style = MaterialTheme.typography.bodySmall
                     )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(Color(0xCC0A061A), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("LIVE PREVIEW", color = UnicornCyanAccent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -2114,20 +2174,23 @@ private fun TiviMateStyleGuidePane(
                         )
                         Text(
                             text = "24h: $current24Time",
-                            color = Color(0xFF67E8F9),
+                            color = UnicornCyanAccent,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 8.dp)
                         )
                         Button(
                             onClick = { onToggleFavoriteChannel(browsedChannel.id) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isBrowsedFav) Color(0xFFCA8A04) else Color(0xFF3B1976)
+                                containerColor = if (isBrowsedFav) Color(0xFFCA8A04) else Color(0xFF1E296B)
                             ),
                             modifier = Modifier.padding(end = 6.dp)
                         ) {
                             Text(if (isBrowsedFav) "★ Fav" else "☆ Fav")
                         }
-                        Button(onClick = { onTuneAndWatchFullScreen(browsedChannel) }) {
+                        Button(
+                            onClick = { onTuneAndWatchFullScreen(browsedChannel) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
+                        ) {
                             Text(if (browsedChannel.id == anchorChannel.id) "Full Screen" else "Watch Selected")
                         }
                     }
@@ -2146,7 +2209,8 @@ private fun TiviMateStyleGuidePane(
                             onClick = {
                                 val target = (player.currentPosition - 15_000L).coerceAtLeast(0L)
                                 player.seekTo(target)
-                            }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
                         ) {
                             Text("⏪ -15s")
                         }
@@ -2159,7 +2223,8 @@ private fun TiviMateStyleGuidePane(
                                     player.play()
                                     isPaused = false
                                 }
-                            }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
                         ) {
                             Text(if (isPaused) "▶ Play" else "⏸ Pause")
                         }
@@ -2232,7 +2297,7 @@ private fun TiviMateStyleGuidePane(
                             hourShift = 0
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selected) Color(0xFFD946EF) else Color(0xFF3B1976)
+                            containerColor = if (selected) Color(0xFF7E22CE) else Color(0xFF1E296B)
                         ),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
@@ -2243,6 +2308,7 @@ private fun TiviMateStyleGuidePane(
 
             Button(
                 onClick = { hourShift -= 2 },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text("⏪ -2h", style = MaterialTheme.typography.labelSmall)
@@ -2252,12 +2318,14 @@ private fun TiviMateStyleGuidePane(
                     selectedDayOffset = 0
                     hourShift = 0
                 },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text("Now", style = MaterialTheme.typography.labelSmall)
             }
             Button(
                 onClick = { hourShift += 2 },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text("+2h ⏩", style = MaterialTheme.typography.labelSmall)
@@ -2268,7 +2336,7 @@ private fun TiviMateStyleGuidePane(
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .width(195.dp)
+                    .width(200.dp)
                     .fillMaxHeight()
             ) {
                 items(categories) { cat ->
@@ -2281,15 +2349,15 @@ private fun TiviMateStyleGuidePane(
                             .focusable()
                             .background(
                                 when {
-                                    focused -> Color(0xFF6D28D9)
-                                    active -> Color(0xFFD946EF)
-                                    else -> Color(0xFF210D44)
+                                    focused -> Color(0xFF1D4ED8)
+                                    active -> Color(0xFF7E22CE)
+                                    else -> UnicornCardSurface
                                 },
                                 RoundedCornerShape(8.dp)
                             )
                             .border(
-                                width = if (focused) 3.dp else if (active) 2.dp else 0.dp,
-                                color = if (focused) Color(0xFF38BDF8) else Color(0xFFFACC15),
+                                width = if (focused) 3.dp else if (active) 2.dp else 1.dp,
+                                color = if (focused) UnicornCyanAccent else if (active) UnicornMagentaAccent else Color(0xFF2D2A6E),
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .clickable { onSelectedCategoryChange(cat) }
@@ -2297,7 +2365,7 @@ private fun TiviMateStyleGuidePane(
                     ) {
                         Text(
                             text = if (focused) "▶ $cat" else if (active) "• $cat" else cat,
-                            color = Color.White,
+                            color = if (focused) UnicornGoldAccent else Color.White,
                             fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -2310,12 +2378,13 @@ private fun TiviMateStyleGuidePane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF1A0B38), RoundedCornerShape(6.dp))
+                        .background(Color(0xFF121538), RoundedCornerShape(6.dp))
+                        .border(1.dp, Color(0x3322D3EE), RoundedCornerShape(6.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text("Channel", color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, modifier = Modifier.width(220.dp))
+                    Text("Channel", color = UnicornCyanAccent, fontWeight = FontWeight.Bold, modifier = Modifier.width(220.dp))
                     Text(time24Fmt.format(Date(col1Ms)), color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(time24Fmt.format(Date(col2Ms)), color = Color(0xFF67E8F9), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(time24Fmt.format(Date(col2Ms)), color = UnicornCyanAccent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(time24Fmt.format(Date(col3Ms)), color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(time24Fmt.format(Date(col4Ms)), color = Color(0xFFCBD5E1), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 }
@@ -2355,15 +2424,15 @@ private fun TiviMateStyleGuidePane(
                                 .focusable()
                                 .background(
                                     when {
-                                        focused -> Color(0xFF5B21B6)
-                                        isWatching -> Color(0xFF2D145C)
-                                        else -> Color(0xFF24104A)
+                                        focused -> Color(0xFF1E296B)
+                                        isWatching -> Color(0xFF281854)
+                                        else -> UnicornCardSurface
                                     },
                                     RoundedCornerShape(8.dp)
                                 )
                                 .border(
                                     width = if (focused) 3.dp else if (isWatching || isBrowsed) 2.dp else 1.dp,
-                                    color = if (focused) Color(0xFF38BDF8) else if (isWatching) Color(0xFFFACC15) else Color(0xFF4C1D95),
+                                    color = if (focused) UnicornCyanAccent else if (isWatching) UnicornGoldAccent else Color(0xFF2D2A6E),
                                     shape = RoundedCornerShape(8.dp)
                                 )
                                 .clickable {
@@ -2380,7 +2449,7 @@ private fun TiviMateStyleGuidePane(
                                 ChannelLogoThumbnail(entry.logoUrl, entry.name, logoCache)
                                 Text(
                                     text = "${if (isWatching) "▶ " else ""}${if (isFav) "★ " else ""}${entry.name}",
-                                    color = if (focused || isWatching) Color(0xFFFACC15) else Color.White,
+                                    color = if (focused || isWatching) UnicornGoldAccent else Color.White,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -2388,12 +2457,12 @@ private fun TiviMateStyleGuidePane(
                                 )
                             }
 
-                            listOf(s1 to Color(0xFF4ADE80), s2 to Color(0xFF67E8F9), s3 to Color(0xFFE2E8F0), s4 to Color(0xFFCBD5E1)).forEach { (slot, tint) ->
+                            listOf(s1 to Color(0xFF4ADE80), s2 to UnicornCyanAccent, s3 to Color(0xFFE2E8F0), s4 to Color(0xFFCBD5E1)).forEach { (slot, tint) ->
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .padding(horizontal = 3.dp)
-                                        .background(Color(0xFF1A0B38), RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF0C0F29), RoundedCornerShape(6.dp))
                                         .padding(horizontal = 6.dp, vertical = 5.dp)
                                 ) {
                                     Text(
@@ -2443,8 +2512,8 @@ private fun DvrManagerPane(
             .verticalScroll(rememberScrollState())
     ) {
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
-            modifier = Modifier.fillMaxWidth()
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2473,10 +2542,13 @@ private fun DvrManagerPane(
                     if (sampleChannels.isEmpty()) {
                         Text("Load Live TV channels in Setup to record streams.", color = Color(0xFFCBD5E1))
                     } else {
-                        Text("Quick Record a Live Channel:", color = Color(0xFF67E8F9), style = MaterialTheme.typography.bodySmall)
+                        Text("Quick Record a Live Channel:", color = UnicornCyanAccent, style = MaterialTheme.typography.bodySmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(sampleChannels) { ch ->
-                                Button(onClick = { onStartRecordChannel(ch) }) {
+                                Button(
+                                    onClick = { onStartRecordChannel(ch) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
+                                ) {
                                     Text("⏺ ${ch.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -2488,11 +2560,11 @@ private fun DvrManagerPane(
 
         if (scheduledRecordings.isNotEmpty()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1A0B38)),
+                colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(14.dp)) {
-                    Text("Scheduled DVR (${scheduledRecordings.size})", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    Text("Scheduled DVR (${scheduledRecordings.size})", color = UnicornCyanAccent, fontWeight = FontWeight.Bold)
                     scheduledRecordings.forEach { sched ->
                         Text(
                             text = "${timeFmt.format(Date(sched.startMs))} • ${sched.channelName} — ${sched.programTitle}",
@@ -2516,8 +2588,8 @@ private fun DvrManagerPane(
         } else {
             recordings.forEach { rec ->
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x3322D3EE), RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2528,7 +2600,7 @@ private fun DvrManagerPane(
                             Text(rec.title, color = Color.White, fontWeight = FontWeight.Bold)
                             Text(
                                 text = "${rec.channelName} • ${rec.sizeMb} MB • ${timeFmt.format(Date(rec.recordedAtMs))}",
-                                color = Color(0xFF67E8F9),
+                                color = UnicornCyanAccent,
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -2559,7 +2631,7 @@ private fun CustomizableMultiViewPane(
     val context = LocalContext.current
     if (channels.isEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Load channels in Setup before launching Multi-View.", color = Color(0xFFFBBF24))
+            Text("Load channels in Setup before launching Multi-View.", color = UnicornGoldAccent)
             Button(onClick = onGoToSetup) {
                 Text("Open Setup")
             }
@@ -2571,7 +2643,7 @@ private fun CustomizableMultiViewPane(
         channels.filter { !it.name.trim().startsWith("#") }.ifEmpty { channels }
     }
 
-    var screenCount by remember { mutableIntStateOf(2) }
+    var screenCount by remember { mutableIntStateOf(4) }
     val slotChannels = remember {
         mutableStateListOf<MediaEntry?>().apply {
             repeat(4) { idx -> add(playableDefaults.getOrNull(idx)) }
@@ -2591,8 +2663,8 @@ private fun CustomizableMultiViewPane(
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A0B38)),
-            modifier = Modifier.fillMaxSize()
+            colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
+            modifier = Modifier.fillMaxSize().border(2.dp, UnicornCyanAccent, RoundedCornerShape(12.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2604,8 +2676,8 @@ private fun CustomizableMultiViewPane(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Select Channel for Screen ${targetSlot + 1}",
-                        color = Color.White,
+                        text = "Pick Channel for Screen ${targetSlot + 1}",
+                        color = UnicornCyanAccent,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleMedium
                     )
@@ -2625,7 +2697,7 @@ private fun CustomizableMultiViewPane(
                         var focused by remember { mutableStateOf(false) }
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (focused) Color(0xFF5B21B6) else Color(0xFF24104A)
+                                containerColor = if (focused) Color(0xFF1E296B) else UnicornCardSurface
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2633,7 +2705,7 @@ private fun CustomizableMultiViewPane(
                                 .focusable()
                                 .border(
                                     width = if (focused) 3.dp else 1.dp,
-                                    color = if (focused) Color(0xFF38BDF8) else Color(0xFF4C1D95),
+                                    color = if (focused) UnicornCyanAccent else Color(0xFF2D2A6E),
                                     shape = RoundedCornerShape(8.dp)
                                 )
                                 .clickable {
@@ -2643,8 +2715,12 @@ private fun CustomizableMultiViewPane(
                                 }
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text(entry.name, color = Color.White, fontWeight = FontWeight.Bold)
-                                Text(entry.category, color = Color(0xFF67E8F9), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    text = if (focused) "▶ ${entry.name}" else entry.name,
+                                    color = if (focused) UnicornGoldAccent else Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(entry.category, color = UnicornCyanAccent, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -2703,11 +2779,15 @@ private fun CustomizableMultiViewPane(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(UnicornCardSurface, RoundedCornerShape(10.dp))
+                .border(1.dp, Color(0x3322D3EE), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            Text("Screens:", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text("Grid Size:", color = UnicornCyanAccent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
             listOf(2, 3, 4).forEach { count ->
                 val selected = screenCount == count
                 Button(
@@ -2716,18 +2796,27 @@ private fun CustomizableMultiViewPane(
                         if (activeAudioIndex >= count) activeAudioIndex = 0
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (selected) Color(0xFFD946EF) else Color(0xFF3B1976)
-                    )
+                        containerColor = if (selected) Color(0xFF0891B2) else Color(0xFF1E296B)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("$count Screens")
+                    Text("$count Screens", style = MaterialTheme.typography.labelSmall)
                 }
             }
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = "Tap tile for Audio • Tap 'Pick Channel' to change stream",
-                color = Color(0xFFCBD5E1),
-                style = MaterialTheme.typography.bodySmall
-            )
+            Button(
+                onClick = { pickingSlotIndex = activeAudioIndex },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("Pick Channel", style = MaterialTheme.typography.labelSmall)
+            }
+            Button(
+                onClick = { activeAudioIndex = (activeAudioIndex + 1) % screenCount },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7E22CE)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("🔊 Audio: Screen ${activeAudioIndex + 1}", style = MaterialTheme.typography.labelSmall)
+            }
         }
 
         val rows: List<List<Int>> = when (screenCount) {
@@ -2747,15 +2836,16 @@ private fun CustomizableMultiViewPane(
                     val ch = slotChannels[idx]
                     val player = players[idx]
                     val err = tileErrors[idx]
+                    val isAudioTile = idx == activeAudioIndex
 
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .background(Color(0xFF090414), RoundedCornerShape(10.dp))
+                            .background(Color(0xFF070512), RoundedCornerShape(10.dp))
                             .border(
-                                width = if (idx == activeAudioIndex) 2.dp else 1.dp,
-                                color = if (idx == activeAudioIndex) Color(0xFF38BDF8) else Color(0xFF581C87),
+                                width = if (isAudioTile) 3.dp else 1.dp,
+                                color = if (isAudioTile) UnicornCyanAccent else Color(0xFF2D2A6E),
                                 shape = RoundedCornerShape(10.dp)
                             )
                             .clickable { activeAudioIndex = idx },
@@ -2770,7 +2860,7 @@ private fun CustomizableMultiViewPane(
                                     }
                                 },
                                 update = { view -> view.player = player },
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
                             )
                         } else {
                             Text(
@@ -2786,12 +2876,13 @@ private fun CustomizableMultiViewPane(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .fillMaxWidth()
-                                .background(Color(0x9914072B))
+                                .background(Color(0xB30A061A))
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = "${if (idx == activeAudioIndex) "🔊 " else ""}${ch?.name ?: "Screen ${idx + 1}"}",
-                                color = Color.White,
+                                text = "${if (isAudioTile) "🔊 " else ""}${ch?.name ?: "Screen ${idx + 1}"}",
+                                color = if (isAudioTile) UnicornCyanAccent else Color.White,
+                                fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -2799,6 +2890,7 @@ private fun CustomizableMultiViewPane(
                             )
                             Button(
                                 onClick = { pickingSlotIndex = idx },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text("Pick Channel", style = MaterialTheme.typography.labelSmall)
@@ -2837,7 +2929,7 @@ private fun CategorizedBrowserPane(
 ) {
     if (items.isEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(emptyText, color = Color(0xFFFBBF24))
+            Text(emptyText, color = UnicornGoldAccent)
             Button(onClick = onGoToSetup) {
                 Text("Go to IPTV & EPG Setup")
             }
@@ -2941,15 +3033,15 @@ private fun CategorizedBrowserPane(
                         .focusable()
                         .background(
                             when {
-                                focused -> Color(0xFF6D28D9)
-                                active -> Color(0xFFD946EF)
-                                else -> Color(0xFF210D44)
+                                focused -> Color(0xFF1D4ED8)
+                                active -> Color(0xFF7E22CE)
+                                else -> UnicornCardSurface
                             },
                             RoundedCornerShape(8.dp)
                         )
                         .border(
-                            width = if (focused) 3.dp else if (active) 2.dp else 0.dp,
-                            color = if (focused) Color(0xFF38BDF8) else Color(0xFFFACC15),
+                            width = if (focused) 3.dp else if (active) 2.dp else 1.dp,
+                            color = if (focused) UnicornCyanAccent else if (active) UnicornMagentaAccent else Color(0xFF2D2A6E),
                             shape = RoundedCornerShape(8.dp)
                         )
                         .clickable {
@@ -2960,7 +3052,7 @@ private fun CategorizedBrowserPane(
                 ) {
                     Text(
                         text = if (focused) "▶ $cat" else cat,
-                        color = Color.White,
+                        color = if (focused) UnicornGoldAccent else Color.White,
                         fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -2985,11 +3077,11 @@ private fun CategorizedBrowserPane(
 
             if (filtered.isEmpty()) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                    colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No titles in this view yet. Add items using the ★ Fav or + List buttons in the details panel.",
+                        text = "No titles in this view yet. Add items using the ★ Favorites or + Custom List buttons in the details panel.",
                         color = Color(0xFFCBD5E1),
                         modifier = Modifier.padding(14.dp)
                     )
@@ -3006,9 +3098,9 @@ private fun CategorizedBrowserPane(
                         Card(
                             colors = CardDefaults.cardColors(
                                 containerColor = when {
-                                    focused -> Color(0xFF5B21B6)
-                                    isClickedPreview -> Color(0xFF3B1976)
-                                    else -> Color(0xFF24104A)
+                                    focused -> Color(0xFF1E296B)
+                                    isClickedPreview -> Color(0xFF281854)
+                                    else -> UnicornCardSurface
                                 }
                             ),
                             modifier = Modifier
@@ -3022,7 +3114,7 @@ private fun CategorizedBrowserPane(
                                 .focusable()
                                 .border(
                                     width = if (focused) 3.dp else if (isClickedPreview) 2.dp else 1.dp,
-                                    color = if (focused) Color(0xFF38BDF8) else if (isClickedPreview) Color(0xFFFACC15) else Color(0xFF4C1D95),
+                                    color = if (focused) UnicornCyanAccent else if (isClickedPreview) UnicornGoldAccent else Color(0xFF2D2A6E),
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable {
@@ -3033,14 +3125,14 @@ private fun CategorizedBrowserPane(
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Text(
                                     text = "${if (focused) "▶ " else ""}${if (isInAnyList) "★ " else ""}${entry.name}",
-                                    color = if (focused) Color(0xFFFACC15) else Color.White,
+                                    color = if (focused) UnicornGoldAccent else Color.White,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = entry.category,
-                                    color = if (focused) Color.White else Color(0xFF67E8F9),
+                                    color = if (focused) Color.White else UnicornCyanAccent,
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -3062,13 +3154,13 @@ private fun CategorizedBrowserPane(
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
-                    .width(385.dp)
+                    .width(390.dp)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
             ) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A0B38)),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3080,7 +3172,7 @@ private fun CategorizedBrowserPane(
                             } else {
                                 if (isSeries) "IMDb Series Details" else "IMDb Movie Details"
                             },
-                            color = Color(0xFF38BDF8),
+                            color = UnicornCyanAccent,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.titleSmall
                         )
@@ -3092,10 +3184,10 @@ private fun CategorizedBrowserPane(
                                     contentDescription = activeDetailTarget.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .width(96.dp)
-                                        .height(142.dp)
+                                        .width(98.dp)
+                                        .height(144.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .border(1.dp, Color(0xFF7E22CE), RoundedCornerShape(8.dp))
+                                        .border(1.5.dp, UnicornCyanAccent, RoundedCornerShape(8.dp))
                                 )
                             }
 
@@ -3114,7 +3206,7 @@ private fun CategorizedBrowserPane(
                                 if (meta != null && meta.rating.isNotBlank() && meta.rating != "N/A") {
                                     Text(
                                         text = "IMDb ★ ${meta.rating}/10",
-                                        color = Color(0xFF4ADE80),
+                                        color = UnicornGoldAccent,
                                         fontWeight = FontWeight.SemiBold,
                                         style = MaterialTheme.typography.bodySmall
                                     )
@@ -3127,7 +3219,7 @@ private fun CategorizedBrowserPane(
                                 if (badgeLine.isNotBlank()) {
                                     Text(
                                         text = badgeLine,
-                                        color = Color(0xFF67E8F9),
+                                        color = UnicornCyanAccent,
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
@@ -3165,7 +3257,6 @@ private fun CategorizedBrowserPane(
                             )
                         }
 
-                        // Favorites + Custom Lists Actions
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -3173,7 +3264,7 @@ private fun CategorizedBrowserPane(
                             Button(
                                 onClick = { onToggleEntryInList("Favorites", activeDetailTarget) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isInFavorites) Color(0xFFCA8A04) else Color(0xFF3B1976)
+                                    containerColor = if (isInFavorites) Color(0xFFCA8A04) else Color(0xFF1E296B)
                                 ),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -3181,7 +3272,7 @@ private fun CategorizedBrowserPane(
                             }
                             Button(
                                 onClick = { showListPicker = !showListPicker },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text(if (showListPicker) "Close Lists" else "+ Custom List")
@@ -3190,7 +3281,7 @@ private fun CategorizedBrowserPane(
 
                         if (showListPicker) {
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                                colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -3199,7 +3290,7 @@ private fun CategorizedBrowserPane(
                                 ) {
                                     Text(
                                         text = "Assign to Lists:",
-                                        color = Color(0xFF67E8F9),
+                                        color = UnicornCyanAccent,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -3208,7 +3299,7 @@ private fun CategorizedBrowserPane(
                                         Button(
                                             onClick = { onToggleEntryInList(lName, activeDetailTarget) },
                                             colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (member) Color(0xFF15803D) else Color(0xFF1A0B38)
+                                                containerColor = if (member) Color(0xFF15803D) else Color(0xFF131434)
                                             ),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                             modifier = Modifier.fillMaxWidth()
@@ -3257,6 +3348,7 @@ private fun CategorizedBrowserPane(
                             ) {
                                 Button(
                                     onClick = { onPlayEntry(activeDetailTarget) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("▶ Play Movie")
@@ -3264,7 +3356,7 @@ private fun CategorizedBrowserPane(
                                 if (selectedPreviewEntry != null) {
                                     Button(
                                         onClick = { onSelectedPreviewEntryChange(null) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976))
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
                                     ) {
                                         Text("Back")
                                     }
@@ -3274,6 +3366,7 @@ private fun CategorizedBrowserPane(
                             if (selectedPreviewEntry == null) {
                                 Button(
                                     onClick = { onSelectedPreviewEntryChange(activeDetailTarget) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Browse Seasons & Episodes")
@@ -3283,7 +3376,7 @@ private fun CategorizedBrowserPane(
                                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                     Text("Loading seasons & episodes...", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
                                 } else if (episodesList.isEmpty()) {
-                                    Text("No episodes found for this series.", color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall)
+                                    Text("No episodes found for this series.", color = UnicornGoldAccent, style = MaterialTheme.typography.bodySmall)
                                 } else {
                                     val seasons = episodesList.map { it.season }.distinct().sorted()
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3294,16 +3387,16 @@ private fun CategorizedBrowserPane(
                                                 onClick = { onSelectedSeasonChange(sNum) },
                                                 colors = ButtonDefaults.buttonColors(
                                                     containerColor = when {
-                                                        seasonFocused -> Color(0xFF6D28D9)
-                                                        activeSeason -> Color(0xFFD946EF)
-                                                        else -> Color(0xFF3B1976)
+                                                        seasonFocused -> Color(0xFF1D4ED8)
+                                                        activeSeason -> Color(0xFF7E22CE)
+                                                        else -> Color(0xFF1E296B)
                                                     }
                                                 ),
                                                 modifier = Modifier
                                                     .onFocusChanged { seasonFocused = it.isFocused }
                                                     .border(
                                                         width = if (seasonFocused) 3.dp else 0.dp,
-                                                        color = Color(0xFF38BDF8),
+                                                        color = UnicornCyanAccent,
                                                         shape = RoundedCornerShape(20.dp)
                                                     ),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -3339,9 +3432,9 @@ private fun CategorizedBrowserPane(
                                         Card(
                                             colors = CardDefaults.cardColors(
                                                 containerColor = when {
-                                                    epFocused -> Color(0xFF5B21B6)
-                                                    isWatched -> Color(0xFF172554)
-                                                    else -> Color(0xFF24104A)
+                                                    epFocused -> Color(0xFF1E296B)
+                                                    isWatched -> Color(0xFF132247)
+                                                    else -> UnicornCardSurface
                                                 }
                                             ),
                                             modifier = Modifier
@@ -3349,7 +3442,7 @@ private fun CategorizedBrowserPane(
                                                 .onFocusChanged { epFocused = it.isFocused }
                                                 .border(
                                                     width = if (epFocused) 3.dp else 1.dp,
-                                                    color = if (epFocused) Color(0xFF38BDF8) else if (isWatched) Color(0xFF4ADE80) else Color(0xFF4C1D95),
+                                                    color = if (epFocused) UnicornCyanAccent else if (isWatched) Color(0xFF4ADE80) else Color(0xFF2D2A6E),
                                                     shape = RoundedCornerShape(8.dp)
                                                 )
                                         ) {
@@ -3368,7 +3461,7 @@ private fun CategorizedBrowserPane(
                                                 ) {
                                                     Text(
                                                         text = "${if (epFocused) "▶ " else ""}${if (isWatched) "✓ " else ""}E${"%02d".format(ep.episodeNum)} • ${ep.title}",
-                                                        color = if (epFocused) Color(0xFFFACC15) else if (isWatched) Color(0xFF4ADE80) else Color.White,
+                                                        color = if (epFocused) UnicornGoldAccent else if (isWatched) Color(0xFF4ADE80) else Color.White,
                                                         fontWeight = FontWeight.SemiBold,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
@@ -3394,20 +3487,20 @@ private fun CategorizedBrowserPane(
                                                                     .weight(1f)
                                                                     .height(6.dp)
                                                                     .clip(RoundedCornerShape(3.dp))
-                                                                    .background(Color(0xFF14072B))
+                                                                    .background(Color(0xFF0A061A))
                                                             ) {
                                                                 Box(
                                                                     modifier = Modifier
                                                                         .fillMaxWidth(progress)
                                                                         .fillMaxHeight()
                                                                         .background(
-                                                                            if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else Color(0xFF38BDF8)
+                                                                            if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else UnicornCyanAccent
                                                                         )
                                                                 )
                                                             }
                                                             Text(
                                                                 text = "$progressPct%",
-                                                                color = if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else Color(0xFF67E8F9),
+                                                                color = if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else UnicornCyanAccent,
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 fontWeight = FontWeight.SemiBold
                                                             )
@@ -3419,7 +3512,7 @@ private fun CategorizedBrowserPane(
                                                     Button(
                                                         onClick = { onToggleEpisodeWatched(episodeKey, null) },
                                                         colors = ButtonDefaults.buttonColors(
-                                                            containerColor = if (isWatched) Color(0xFF15803D) else Color(0xFF3B1976)
+                                                            containerColor = if (isWatched) Color(0xFF15803D) else Color(0xFF1E296B)
                                                         ),
                                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                                     ) {
@@ -3429,6 +3522,7 @@ private fun CategorizedBrowserPane(
                                                         onClick = {
                                                             onPlayEpisodeWithQueue(fullQueue[queueIdx], fullQueue, queueIdx)
                                                         },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
                                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                                     ) {
                                                         Text(if (progress in 0.01f..0.91f) "↻" else "▶", style = MaterialTheme.typography.labelSmall)
@@ -3441,7 +3535,7 @@ private fun CategorizedBrowserPane(
 
                                 Button(
                                     onClick = { onSelectedPreviewEntryChange(null) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976)),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Back to Series List")
@@ -3459,7 +3553,9 @@ private fun CategorizedBrowserPane(
 private fun BrandLogoBadge() {
     val context = LocalContext.current
     val logoResId = remember {
-        context.resources.getIdentifier("ic_launcher", "drawable", context.packageName)
+        context.resources.getIdentifier("tv_banner", "drawable", context.packageName)
+            .takeIf { it != 0 }
+            ?: context.resources.getIdentifier("ic_launcher", "drawable", context.packageName)
     }
 
     if (logoResId != 0) {
@@ -3468,9 +3564,9 @@ private fun BrandLogoBadge() {
             contentDescription = "Unicorn TV Logo",
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .border(2.dp, Color(0xFF38BDF8), CircleShape)
+                .border(2.dp, UnicornCyanAccent, CircleShape)
         )
     }
 }
@@ -3571,10 +3667,10 @@ private fun TvInputField(
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = Color.White,
             unfocusedTextColor = Color.White,
-            focusedLabelColor = Color(0xFF38BDF8),
+            focusedLabelColor = UnicornCyanAccent,
             unfocusedLabelColor = Color(0xFFCBD5E1),
-            focusedContainerColor = Color(0xFF1F0C40),
-            unfocusedContainerColor = Color(0xFF180933)
+            focusedContainerColor = Color(0xFF14183D),
+            unfocusedContainerColor = Color(0xFF0E112B)
         ),
         modifier = modifier
             .focusRequester(focusRequester)
@@ -3593,7 +3689,7 @@ private fun TvInputField(
             }
             .border(
                 width = if (focused) 2.dp else 1.dp,
-                color = if (focused) Color(0xFF38BDF8) else Color(0xFF7E22CE),
+                color = if (focused) UnicornCyanAccent else Color(0xFF2D2A6E),
                 shape = RoundedCornerShape(4.dp)
             )
     )
@@ -3638,10 +3734,11 @@ private fun SetupAndPlaylistsPane(
 
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A0B38)),
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
             modifier = Modifier
                 .width(275.dp)
                 .fillMaxHeight()
+                .border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3692,13 +3789,13 @@ private fun SetupAndPlaylistsPane(
                             val isEditing = item.id == editingId
                             Card(
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (isActive) Color(0xFF3B1976) else Color(0xFF24104A)
+                                    containerColor = if (isActive) Color(0xFF1E296B) else UnicornElevatedSurface
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(
                                         width = if (isEditing || isActive) 2.dp else 1.dp,
-                                        color = if (isActive) Color(0xFF4ADE80) else if (isEditing) Color(0xFF38BDF8) else Color(0xFF4C1D95),
+                                        color = if (isActive) Color(0xFF4ADE80) else if (isEditing) UnicornCyanAccent else Color(0xFF2D2A6E),
                                         shape = RoundedCornerShape(10.dp)
                                     )
                             ) {
@@ -3723,7 +3820,7 @@ private fun SetupAndPlaylistsPane(
                                     }
                                     Text(
                                         text = "Auto: $schedText",
-                                        color = Color(0xFF67E8F9),
+                                        color = UnicornCyanAccent,
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                     Text(
@@ -3820,8 +3917,8 @@ private fun SetupAndPlaylistsPane(
             )
 
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
-                modifier = Modifier.fillMaxWidth()
+                colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x3322D3EE), RoundedCornerShape(12.dp))
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3829,7 +3926,7 @@ private fun SetupAndPlaylistsPane(
                 ) {
                     Text(
                         text = "Automatic Playlist & EPG Update Schedule",
-                        color = Color(0xFF38BDF8),
+                        color = UnicornCyanAccent,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleSmall
                     )
@@ -3861,7 +3958,7 @@ private fun SetupAndPlaylistsPane(
                     if (autoDailyUpdate) {
                         Text(
                             text = "Select Daily Update Time: ${"%02d:00".format(dailyUpdateHour)}",
-                            color = Color(0xFF67E8F9),
+                            color = UnicornCyanAccent,
                             style = MaterialTheme.typography.bodySmall
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3870,7 +3967,7 @@ private fun SetupAndPlaylistsPane(
                                 Button(
                                     onClick = { dailyUpdateHour = hour },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (selected) Color(0xFFD946EF) else Color(0xFF3B1976)
+                                        containerColor = if (selected) Color(0xFF7E22CE) else Color(0xFF1E296B)
                                     ),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
@@ -3901,7 +3998,8 @@ private fun SetupAndPlaylistsPane(
                             lastUpdatedMs = existing?.lastUpdatedMs ?: 0L
                         )
                         onSavePlaylist(profile, true)
-                    }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
                 ) {
                     Text(if (isLoading) "Updating Playlist..." else "Save & Load Playlist")
                 }
@@ -3942,9 +4040,9 @@ private fun SpeedOptimizerPane(
     var selectedLowLatency by remember { mutableStateOf(lowLatencyMode) }
 
     val recommendation = when {
-        measuredMbps == null -> "Recommended: 15s buffer + 1080p until speed test runs."
-        measuredMbps!! >= 45f -> "Recommended: 4K60 HDR supported (10s–15s buffer)."
-        measuredMbps!! >= 18f -> "Recommended: 1080p60 smooth (15s–25s buffer) for steady IPTV playback."
+        measuredMbps == null -> "Recommended: 25s buffer + 1080p for steady live TV without pausing."
+        measuredMbps!! >= 45f -> "Recommended: 4K60 HDR supported (15s–25s buffer)."
+        measuredMbps!! >= 18f -> "Recommended: 1080p60 smooth (25s–40s buffer) for steady IPTV playback."
         else -> "Recommended: 720p cap + 25s–40s buffer to prevent buffering on slower links."
     }
 
@@ -3955,8 +4053,8 @@ private fun SpeedOptimizerPane(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
-            modifier = Modifier.fillMaxWidth()
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -4004,12 +4102,12 @@ private fun SpeedOptimizerPane(
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                     Text(
                         text = "Download: ${measuredMbps?.let { "%.1f Mbps".format(it) } ?: "--"}",
-                        color = Color(0xFF67E8F9),
+                        color = UnicornCyanAccent,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = "Latency: ${pingMs?.let { "$it ms" } ?: "--"}",
-                        color = Color(0xFF67E8F9),
+                        color = UnicornCyanAccent,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -4020,8 +4118,8 @@ private fun SpeedOptimizerPane(
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
-            modifier = Modifier.fillMaxWidth()
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -4044,7 +4142,7 @@ private fun SpeedOptimizerPane(
                         Button(
                             onClick = { selectedBuffer = sec },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (active) Color(0xFFD946EF) else Color(0xFF3B1976)
+                                containerColor = if (active) Color(0xFF7E22CE) else Color(0xFF1E296B)
                             )
                         ) {
                             Text("${sec}s")
@@ -4062,7 +4160,7 @@ private fun SpeedOptimizerPane(
                         Button(
                             onClick = { selectedRes = res },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (active) Color(0xFFD946EF) else Color(0xFF3B1976)
+                                containerColor = if (active) Color(0xFF7E22CE) else Color(0xFF1E296B)
                             )
                         ) {
                             Text(res)
@@ -4086,7 +4184,8 @@ private fun SpeedOptimizerPane(
                     onClick = {
                         onApplySettings(selectedBuffer, selectedRes, selectedLowLatency)
                         statusText = "Applied ${selectedBuffer}s buffer, $selectedRes max resolution, Low-Latency=${if (selectedLowLatency) "ON" else "OFF"}."
-                    }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
                 ) {
                     Text("Apply Optimizer Profile")
                 }
