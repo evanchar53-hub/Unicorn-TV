@@ -204,6 +204,52 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun loadFavoriteChannelIds(context: Context): Set<String> {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    return prefs.getStringSet("favorite_channel_ids", emptySet())?.toSet() ?: emptySet()
+}
+
+private fun saveFavoriteChannelIds(context: Context, ids: Set<String>) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    prefs.edit().putStringSet("favorite_channel_ids", ids).apply()
+}
+
+// Map of ListName -> Set of unique media keys ("MOVIE:123" or "SERIES:456")
+private fun loadCustomMediaLists(context: Context): Map<String, Set<String>> {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val raw = prefs.getString("custom_media_lists_json", "") ?: ""
+    val base = mutableMapOf<String, MutableSet<String>>("Favorites" to mutableSetOf())
+    if (raw.isNotBlank()) {
+        runCatching {
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val listName = keys.next()
+                val arr = root.optJSONArray(listName) ?: continue
+                val set = base.getOrPut(listName) { mutableSetOf() }
+                for (i in 0 until arr.length()) {
+                    val itemKey = arr.optString(i, "")
+                    if (itemKey.isNotBlank()) set.add(itemKey)
+                }
+            }
+        }
+    }
+    return base.mapValues { it.value.toSet() }
+}
+
+private fun saveCustomMediaLists(context: Context, lists: Map<String, Set<String>>) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val root = JSONObject()
+    lists.forEach { (listName, itemsSet) ->
+        val arr = JSONArray()
+        itemsSet.forEach { arr.put(it) }
+        root.put(listName, arr)
+    }
+    prefs.edit().putString("custom_media_lists_json", root.toString()).apply()
+}
+
+private fun mediaKeyFor(entry: MediaEntry): String = "${entry.kind.name}:${entry.id}:${entry.name}"
+
 private fun loadWatchedEpisodeIds(context: Context): Set<String> {
     val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
     return prefs.getStringSet("watched_episode_ids", emptySet())?.toSet() ?: emptySet()
@@ -950,6 +996,9 @@ fun UnicornTvApp() {
     var bingeQueue by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
     var bingeIndex by remember { mutableIntStateOf(0) }
 
+    var favoriteChannelIds by remember { mutableStateOf(loadFavoriteChannelIds(context)) }
+    var customMediaLists by remember { mutableStateOf(loadCustomMediaLists(context)) }
+
     var watchedEpisodeIds by remember { mutableStateOf(loadWatchedEpisodeIds(context)) }
     var episodeProgressMap by remember { mutableStateOf(loadEpisodeProgressMap(context)) }
     var episodePositionMap by remember { mutableStateOf(loadEpisodePositionMap(context)) }
@@ -988,6 +1037,32 @@ fun UnicornTvApp() {
                     .build()
                 playWhenReady = true
             }
+    }
+
+    fun toggleFavoriteChannel(channelId: String) {
+        if (channelId.isBlank()) return
+        val next = favoriteChannelIds.toMutableSet()
+        if (next.contains(channelId)) next.remove(channelId) else next.add(channelId)
+        favoriteChannelIds = next
+        saveFavoriteChannelIds(context, next)
+    }
+
+    fun createCustomList(rawName: String) {
+        val name = rawName.trim()
+        if (name.isBlank() || customMediaLists.containsKey(name)) return
+        val next = customMediaLists.toMutableMap().apply { put(name, emptySet()) }
+        customMediaLists = next
+        saveCustomMediaLists(context, next)
+    }
+
+    fun toggleEntryInCustomList(listName: String, entry: MediaEntry) {
+        val itemKey = mediaKeyFor(entry)
+        val next = customMediaLists.toMutableMap()
+        val currentSet = next[listName]?.toMutableSet() ?: mutableSetOf()
+        if (currentSet.contains(itemKey)) currentSet.remove(itemKey) else currentSet.add(itemKey)
+        next[listName] = currentSet.toSet()
+        customMediaLists = next
+        saveCustomMediaLists(context, next)
     }
 
     fun toggleEpisodeWatched(episodeKey: String, forceWatched: Boolean? = null) {
@@ -1404,6 +1479,8 @@ fun UnicornTvApp() {
                     channels = catalog.live,
                     epgTimeline = catalog.epgTimeline,
                     watchingChannel = activeLiveChannel ?: watchingChannel,
+                    favoriteChannelIds = favoriteChannelIds,
+                    onToggleFavoriteChannel = { toggleFavoriteChannel(it) },
                     selectedCategory = guideCategory,
                     onSelectedCategoryChange = { guideCategory = it },
                     player = tvPlayer,
@@ -1428,6 +1505,18 @@ fun UnicornTvApp() {
                     onTuneAndWatchFullScreen = { ch -> playEntry(ch, fullScreen = true) }
                 )
 
+                TvSection.FAVORITES -> {
+                    val favChannels = remember(catalog.live, favoriteChannelIds) {
+                        catalog.live.filter { favoriteChannelIds.contains(it.id) }
+                    }
+                    FavoritesChannelsPane(
+                        channels = favChannels,
+                        onToggleFavorite = { toggleFavoriteChannel(it) },
+                        onPlayChannel = { playEntry(it, fullScreen = true) },
+                        onGoToGuide = { selectedSection = TvSection.GUIDE }
+                    )
+                }
+
                 TvSection.MOVIES -> CategorizedBrowserPane(
                     items = catalog.movies,
                     imdbApiKey = config.imdbApiKey,
@@ -1442,6 +1531,9 @@ fun UnicornTvApp() {
                     onSelectedSeasonChange = {},
                     watchedEpisodeIds = emptySet(),
                     episodeProgressMap = emptyMap(),
+                    customMediaLists = customMediaLists,
+                    onCreateCustomList = { createCustomList(it) },
+                    onToggleEntryInList = { listName, entry -> toggleEntryInCustomList(listName, entry) },
                     onToggleEpisodeWatched = { _, _ -> },
                     emptyText = "No VOD movies loaded yet. Check Setup or update your active playlist.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
@@ -1463,6 +1555,9 @@ fun UnicornTvApp() {
                     onSelectedSeasonChange = { seriesSelectedSeason = it },
                     watchedEpisodeIds = watchedEpisodeIds,
                     episodeProgressMap = episodeProgressMap,
+                    customMediaLists = customMediaLists,
+                    onCreateCustomList = { createCustomList(it) },
+                    onToggleEntryInList = { listName, entry -> toggleEntryInCustomList(listName, entry) },
                     onToggleEpisodeWatched = { epKey, force -> toggleEpisodeWatched(epKey, force) },
                     emptyText = "No TV series loaded yet. Add a playlist in Setup.",
                     onGoToSetup = { selectedSection = TvSection.SETUP },
@@ -1537,27 +1632,110 @@ fun UnicornTvApp() {
                         statusMessage = "Settings updated."
                     }
                 )
+            }
+        }
+    }
+}
 
-                TvSection.FAVORITES -> CategorizedBrowserPane(
-                    items = catalog.live.take(300),
-                    imdbApiKey = "",
-                    isSeries = false,
-                    selectedCategory = "All",
-                    onSelectedCategoryChange = {},
-                    searchQuery = "",
-                    onSearchQueryChange = {},
-                    selectedPreviewEntry = null,
-                    onSelectedPreviewEntryChange = {},
-                    selectedSeason = 1,
-                    onSelectedSeasonChange = {},
-                    watchedEpisodeIds = emptySet(),
-                    episodeProgressMap = emptyMap(),
-                    onToggleEpisodeWatched = { _, _ -> },
-                    emptyText = "No channels available yet.",
-                    onGoToSetup = { selectedSection = TvSection.SETUP },
-                    onPlayEntry = { playEntry(it, fullScreen = true) },
-                    onPlayEpisodeWithQueue = { entry, _, _ -> playEntry(entry, fullScreen = true) }
+@Composable
+private fun FavoritesChannelsPane(
+    channels: List<MediaEntry>,
+    onToggleFavorite: (String) -> Unit,
+    onPlayChannel: (MediaEntry) -> Unit,
+    onGoToGuide: () -> Unit
+) {
+    val logoCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Favorite Channels (${channels.size})",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium
+            )
+            Button(onClick = onGoToGuide) {
+                Text("Browse TV Guide to Add ★")
+            }
+        }
+
+        if (channels.isEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No favorite channels saved yet. Open the TV Guide and tap ★ on any channel for quick access here.",
+                    color = Color(0xFFCBD5E1),
+                    modifier = Modifier.padding(14.dp)
                 )
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                items(channels, key = { it.id + it.name }) { ch ->
+                    var focused by remember { mutableStateOf(false) }
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (focused) Color(0xFF5B21B6) else Color(0xFF24104A)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focused = it.isFocused }
+                            .focusable()
+                            .border(
+                                width = if (focused) 3.dp else 1.dp,
+                                color = if (focused) Color(0xFF38BDF8) else Color(0xFF4C1D95),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onPlayChannel(ch) }
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            ) {
+                                ChannelLogoThumbnail(ch.logoUrl, ch.name, logoCache)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (focused) "▶ ${ch.name}" else ch.name,
+                                        color = if (focused) Color(0xFFFACC15) else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = ch.category,
+                                        color = Color(0xFF67E8F9),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { onPlayChannel(ch) }) {
+                                    Text("▶ Watch")
+                                }
+                                Button(
+                                    onClick = { onToggleFavorite(ch.id) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))
+                                ) {
+                                    Text("★ Remove")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1736,6 +1914,8 @@ private fun TiviMateStyleGuidePane(
     channels: List<MediaEntry>,
     epgTimeline: Map<String, List<EpgSlot>>,
     watchingChannel: MediaEntry?,
+    favoriteChannelIds: Set<String>,
+    onToggleFavoriteChannel: (String) -> Unit,
     selectedCategory: String,
     onSelectedCategoryChange: (String) -> Unit,
     player: ExoPlayer,
@@ -1759,7 +1939,7 @@ private fun TiviMateStyleGuidePane(
 
     var searchQuery by remember { mutableStateOf("") }
     val categories = remember(channels) {
-        listOf("All (${channels.size})") + channels.map { it.category }.distinct()
+        listOf("All (${channels.size})", "★ Favorites") + channels.map { it.category }.distinct()
     }
     val effectiveCategory = remember(categories, selectedCategory) {
         if (selectedCategory == "All" || !categories.contains(selectedCategory)) categories.first()
@@ -1820,9 +2000,12 @@ private fun TiviMateStyleGuidePane(
         }
     }
 
-    val filtered = remember(channels, effectiveCategory, searchQuery, epgTimeline) {
-        val byCat = if (effectiveCategory.startsWith("All (")) channels
-        else channels.filter { it.category == effectiveCategory }
+    val filtered = remember(channels, effectiveCategory, searchQuery, epgTimeline, favoriteChannelIds) {
+        val byCat = when {
+            effectiveCategory.startsWith("All (") -> channels
+            effectiveCategory == "★ Favorites" -> channels.filter { favoriteChannelIds.contains(it.id) }
+            else -> channels.filter { it.category == effectiveCategory }
+        }
 
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) {
@@ -1848,14 +2031,17 @@ private fun TiviMateStyleGuidePane(
     }
 
     val channelListState = rememberLazyListState()
-    val anchorFocusRequester = remember { FocusRequester() }
+    var lastScrolledAnchorId by remember { mutableStateOf("") }
 
-    LaunchedEffect(anchorChannel.id, visibleChannels) {
-        val targetIdx = visibleChannels.indexOfFirst { it.id == anchorChannel.id }
-        if (targetIdx >= 0) {
-            channelListState.scrollToItem(targetIdx)
-            delay(80L)
-            runCatching { anchorFocusRequester.requestFocus() }
+    // Scroll to the active channel when entering the guide, without hijacking D-pad focus away from your active category
+    LaunchedEffect(anchorChannel.id, effectiveCategory, visibleChannels) {
+        val key = "${effectiveCategory}_${anchorChannel.id}"
+        if (key != lastScrolledAnchorId) {
+            val targetIdx = visibleChannels.indexOfFirst { it.id == anchorChannel.id }
+            if (targetIdx >= 0) {
+                channelListState.scrollToItem(targetIdx)
+            }
+            lastScrolledAnchorId = key
         }
     }
 
@@ -1906,6 +2092,7 @@ private fun TiviMateStyleGuidePane(
                 val browsedSlots = epgTimeline[browsedChannel.epgId].orEmpty()
                 val activeSlot = browsedSlots.firstOrNull { col1Ms in it.startMs..it.stopMs || it.startMs >= col1Ms }
                     ?: browsedSlots.firstOrNull()
+                val isBrowsedFav = favoriteChannelIds.contains(browsedChannel.id)
 
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
@@ -1931,6 +2118,15 @@ private fun TiviMateStyleGuidePane(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(horizontal = 8.dp)
                         )
+                        Button(
+                            onClick = { onToggleFavoriteChannel(browsedChannel.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isBrowsedFav) Color(0xFFCA8A04) else Color(0xFF3B1976)
+                            ),
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(if (isBrowsedFav) "★ Fav" else "☆ Fav")
+                        }
                         Button(onClick = { onTuneAndWatchFullScreen(browsedChannel) }) {
                             Text(if (browsedChannel.id == anchorChannel.id) "Full Screen" else "Watch Selected")
                         }
@@ -2092,15 +2288,15 @@ private fun TiviMateStyleGuidePane(
                                 RoundedCornerShape(8.dp)
                             )
                             .border(
-                                width = if (focused) 3.dp else 0.dp,
-                                color = Color(0xFF38BDF8),
+                                width = if (focused) 3.dp else if (active) 2.dp else 0.dp,
+                                color = if (focused) Color(0xFF38BDF8) else Color(0xFFFACC15),
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .clickable { onSelectedCategoryChange(cat) }
                             .padding(horizontal = 10.dp, vertical = 9.dp)
                     ) {
                         Text(
-                            text = if (focused) "▶ $cat" else cat,
+                            text = if (focused) "▶ $cat" else if (active) "• $cat" else cat,
                             color = Color.White,
                             fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1,
@@ -2134,6 +2330,7 @@ private fun TiviMateStyleGuidePane(
                         var focused by remember { mutableStateOf(false) }
                         val isWatching = anchorChannel.id == entry.id
                         val isBrowsed = browsedChannel.id == entry.id
+                        val isFav = favoriteChannelIds.contains(entry.id)
                         val slots = epgTimeline[entry.epgId].orEmpty()
 
                         fun slotAt(targetMs: Long): EpgSlot? =
@@ -2145,15 +2342,9 @@ private fun TiviMateStyleGuidePane(
                         val s3 = slotAt(col3Ms)
                         val s4 = slotAt(col4Ms)
 
-                        val rowModifier = if (isWatching) {
-                            Modifier.focusRequester(anchorFocusRequester)
-                        } else {
-                            Modifier
-                        }
-
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = rowModifier
+                            modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged { state ->
                                     focused = state.isFocused
@@ -2183,12 +2374,12 @@ private fun TiviMateStyleGuidePane(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.width(220.dp).padding(end = 6.dp)
                             ) {
                                 ChannelLogoThumbnail(entry.logoUrl, entry.name, logoCache)
                                 Text(
-                                    text = "${if (isWatching) "▶ " else ""}${entry.name}",
+                                    text = "${if (isWatching) "▶ " else ""}${if (isFav) "★ " else ""}${entry.name}",
                                     color = if (focused || isWatching) Color(0xFFFACC15) else Color.White,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -2635,6 +2826,9 @@ private fun CategorizedBrowserPane(
     onSelectedSeasonChange: (Int) -> Unit,
     watchedEpisodeIds: Set<String>,
     episodeProgressMap: Map<String, Float>,
+    customMediaLists: Map<String, Set<String>>,
+    onCreateCustomList: (String) -> Unit,
+    onToggleEntryInList: (String, MediaEntry) -> Unit,
     onToggleEpisodeWatched: (String, Boolean?) -> Unit,
     emptyText: String,
     onGoToSetup: () -> Unit,
@@ -2651,17 +2845,31 @@ private fun CategorizedBrowserPane(
         return
     }
 
-    val categories = remember(items) {
-        listOf("All (${items.size})") + items.map { it.category }.distinct()
+    val listNames = remember(customMediaLists) {
+        listOf("Favorites") + customMediaLists.keys.filterNot { it == "Favorites" }.sorted()
+    }
+    val listCategoryLabels = remember(listNames) {
+        listNames.map { "List: $it" }
+    }
+
+    val categories = remember(items, listCategoryLabels) {
+        listOf("All (${items.size})") + listCategoryLabels + items.map { it.category }.distinct()
     }
     val effectiveCategory = remember(categories, selectedCategory) {
         if (selectedCategory == "All" || !categories.contains(selectedCategory)) categories.first()
         else selectedCategory
     }
 
-    val filtered = remember(items, effectiveCategory, searchQuery) {
-        val byCat = if (effectiveCategory.startsWith("All (")) items
-        else items.filter { it.category == effectiveCategory }
+    val filtered = remember(items, effectiveCategory, searchQuery, customMediaLists) {
+        val byCat = when {
+            effectiveCategory.startsWith("All (") -> items
+            effectiveCategory.startsWith("List: ") -> {
+                val targetListName = effectiveCategory.removePrefix("List: ")
+                val allowedKeys = customMediaLists[targetListName].orEmpty()
+                items.filter { allowedKeys.contains(mediaKeyFor(it)) }
+            }
+            else -> items.filter { it.category == effectiveCategory }
+        }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) byCat else byCat.filter { it.name.lowercase().contains(q) }
     }
@@ -2670,6 +2878,9 @@ private fun CategorizedBrowserPane(
     val imdbCache = remember { mutableStateMapOf<String, ImDbMetadata?>() }
     val posterCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     var isLoadingImDb by remember { mutableStateOf(false) }
+
+    var showListPicker by remember { mutableStateOf(false) }
+    var newListNameDraft by remember { mutableStateOf("") }
 
     var episodesList by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
     var isLoadingEpisodes by remember { mutableStateOf(false) }
@@ -2717,7 +2928,7 @@ private fun CategorizedBrowserPane(
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
-                .width(205.dp)
+                .width(210.dp)
                 .fillMaxHeight()
         ) {
             items(categories) { cat ->
@@ -2737,8 +2948,8 @@ private fun CategorizedBrowserPane(
                             RoundedCornerShape(8.dp)
                         )
                         .border(
-                            width = if (focused) 3.dp else 0.dp,
-                            color = Color(0xFF38BDF8),
+                            width = if (focused) 3.dp else if (active) 2.dp else 0.dp,
+                            color = if (focused) Color(0xFF38BDF8) else Color(0xFFFACC15),
                             shape = RoundedCornerShape(8.dp)
                         )
                         .clickable {
@@ -2772,55 +2983,69 @@ private fun CategorizedBrowserPane(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(filtered.take(500), key = { it.id + it.name }) { entry ->
-                    var focused by remember { mutableStateOf(false) }
-                    val isClickedPreview = selectedPreviewEntry?.id == entry.id
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = when {
-                                focused -> Color(0xFF5B21B6)
-                                isClickedPreview -> Color(0xFF3B1976)
-                                else -> Color(0xFF24104A)
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { state ->
-                                focused = state.isFocused
-                                if (state.isFocused) {
-                                    focusedEntry = entry
+            if (filtered.isEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No titles in this view yet. Add items using the ★ Fav or + List buttons in the details panel.",
+                        color = Color(0xFFCBD5E1),
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(filtered.take(500), key = { it.id + it.name }) { entry ->
+                        var focused by remember { mutableStateOf(false) }
+                        val isClickedPreview = selectedPreviewEntry?.id == entry.id
+                        val isInAnyList = customMediaLists.values.any { it.contains(mediaKeyFor(entry)) }
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = when {
+                                    focused -> Color(0xFF5B21B6)
+                                    isClickedPreview -> Color(0xFF3B1976)
+                                    else -> Color(0xFF24104A)
                                 }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    focused = state.isFocused
+                                    if (state.isFocused) {
+                                        focusedEntry = entry
+                                    }
+                                }
+                                .focusable()
+                                .border(
+                                    width = if (focused) 3.dp else if (isClickedPreview) 2.dp else 1.dp,
+                                    color = if (focused) Color(0xFF38BDF8) else if (isClickedPreview) Color(0xFFFACC15) else Color(0xFF4C1D95),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    focusedEntry = entry
+                                    onSelectedPreviewEntryChange(entry)
+                                }
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "${if (focused) "▶ " else ""}${if (isInAnyList) "★ " else ""}${entry.name}",
+                                    color = if (focused) Color(0xFFFACC15) else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = entry.category,
+                                    color = if (focused) Color.White else Color(0xFF67E8F9),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            .focusable()
-                            .border(
-                                width = if (focused) 3.dp else if (isClickedPreview) 2.dp else 1.dp,
-                                color = if (focused) Color(0xFF38BDF8) else if (isClickedPreview) Color(0xFFFACC15) else Color(0xFF4C1D95),
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .clickable {
-                                focusedEntry = entry
-                                onSelectedPreviewEntryChange(entry)
-                            }
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = if (focused) "▶ ${entry.name}" else entry.name,
-                                color = if (focused) Color(0xFFFACC15) else Color.White,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = entry.category,
-                                color = if (focused) Color.White else Color(0xFF67E8F9),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
@@ -2832,6 +3057,7 @@ private fun CategorizedBrowserPane(
             val meta = imdbCache[cacheKey]
             val bestPosterUrl = meta?.posterUrl?.ifBlank { activeDetailTarget.logoUrl } ?: activeDetailTarget.logoUrl
             val posterBitmap = posterCache[bestPosterUrl]
+            val isInFavorites = customMediaLists["Favorites"]?.contains(mediaKeyFor(activeDetailTarget)) == true
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2937,6 +3163,91 @@ private fun CategorizedBrowserPane(
                                 color = Color.White,
                                 style = MaterialTheme.typography.bodySmall
                             )
+                        }
+
+                        // Favorites + Custom Lists Actions
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { onToggleEntryInList("Favorites", activeDetailTarget) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isInFavorites) Color(0xFFCA8A04) else Color(0xFF3B1976)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (isInFavorites) "★ Favorites" else "☆ Favorite")
+                            }
+                            Button(
+                                onClick = { showListPicker = !showListPicker },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B1976)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (showListPicker) "Close Lists" else "+ Custom List")
+                            }
+                        }
+
+                        if (showListPicker) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF24104A)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Assign to Lists:",
+                                        color = Color(0xFF67E8F9),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    listNames.forEach { lName ->
+                                        val member = customMediaLists[lName]?.contains(mediaKeyFor(activeDetailTarget)) == true
+                                        Button(
+                                            onClick = { onToggleEntryInList(lName, activeDetailTarget) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (member) Color(0xFF15803D) else Color(0xFF1A0B38)
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "${if (member) "✓ " else "+ "}$lName",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        TvInputField(
+                                            value = newListNameDraft,
+                                            onValueChange = { newListNameDraft = it },
+                                            label = "New list name",
+                                            imeAction = ImeAction.Done,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val created = newListNameDraft.trim()
+                                                if (created.isNotBlank()) {
+                                                    onCreateCustomList(created)
+                                                    onToggleEntryInList(created, activeDetailTarget)
+                                                    newListNameDraft = ""
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Create", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (!isSeries) {
