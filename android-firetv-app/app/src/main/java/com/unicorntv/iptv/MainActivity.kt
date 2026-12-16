@@ -523,6 +523,252 @@ private fun streamXtreamItems(
     try {
         val code = conn.responseCode
         if (code !in 200..299) throw IllegalStateException("HTTP $code")
+        val reader = JsonReader(InputStreamReader(BufferedInputStream(conn.inputStream, 6        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optDouble(k, 0.0).toFloat().coerceIn(0f, 1f)
+        }
+        out
+    }.getOrDefault(emptyMap())
+}
+
+private fun saveEpisodeProgressMap(context: Context, map: Map<String, Float>) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val obj = JSONObject()
+    map.forEach { (k, v) ->
+        if (v > 0f) obj.put(k, v.coerceIn(0f, 1f).toDouble())
+    }
+    prefs.edit().putString("episode_progress_json", obj.toString()).apply()
+}
+
+private fun loadEpisodePositionMap(context: Context): Map<String, Long> {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val raw = prefs.getString("episode_position_ms_json", "") ?: ""
+    if (raw.isBlank()) return emptyMap()
+    return runCatching {
+        val obj = JSONObject(raw)
+        val out = mutableMapOf<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optLong(k, 0L).coerceAtLeast(0L)
+        }
+        out
+    }.getOrDefault(emptyMap())
+}
+
+private fun saveEpisodePositionMap(context: Context, map: Map<String, Long>) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    val obj = JSONObject()
+    map.forEach { (k, v) ->
+        if (v > 0L) obj.put(k, v.coerceAtLeast(0L))
+    }
+    prefs.edit().putString("episode_position_ms_json", obj.toString()).apply()
+}
+
+private fun parsePlaylistsJson(raw: String): List<PlaylistProfile> {
+    if (raw.isBlank()) return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        val out = mutableListOf<PlaylistProfile>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                PlaylistProfile(
+                    id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    name = o.optString("name", "Playlist ${i + 1}"),
+                    m3uUrl = o.optString("m3uUrl", ""),
+                    xtreamHost = o.optString("xtreamHost", ""),
+                    xtreamUser = o.optString("xtreamUser", ""),
+                    xtreamPass = o.optString("xtreamPass", ""),
+                    epgUrl = o.optString("epgUrl", ""),
+                    updateOnStartup = o.optBoolean("updateOnStartup", true),
+                    autoDailyUpdate = o.optBoolean("autoDailyUpdate", true),
+                    dailyUpdateHour = o.optInt("dailyUpdateHour", 4).coerceIn(0, 23),
+                    lastUpdatedMs = o.optLong("lastUpdatedMs", 0L)
+                )
+            )
+        }
+        out
+    }.getOrDefault(emptyList())
+}
+
+private fun serializePlaylistsJson(list: List<PlaylistProfile>): String {
+    val arr = JSONArray()
+    list.forEach { p ->
+        arr.put(
+            JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("m3uUrl", p.m3uUrl)
+                put("xtreamHost", p.xtreamHost)
+                put("xtreamUser", p.xtreamUser)
+                put("xtreamPass", p.xtreamPass)
+                put("epgUrl", p.epgUrl)
+                put("updateOnStartup", p.updateOnStartup)
+                put("autoDailyUpdate", p.autoDailyUpdate)
+                put("dailyUpdateHour", p.dailyUpdateHour)
+                put("lastUpdatedMs", p.lastUpdatedMs)
+            }
+        )
+    }
+    return arr.toString()
+}
+
+private fun loadConfig(context: Context): IptvConfig {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    var playlists = parsePlaylistsJson(prefs.getString("playlists_json", "") ?: "")
+    var activeId = prefs.getString("active_playlist_id", "") ?: ""
+
+    if (playlists.isEmpty()) {
+        val legacyM3u = prefs.getString("m3u_url", "") ?: ""
+        val legacyHost = prefs.getString("xtream_host", "") ?: ""
+        val legacyUser = prefs.getString("xtream_user", "") ?: ""
+        val legacyPass = prefs.getString("xtream_pass", "") ?: ""
+        val legacyEpg = prefs.getString("epg_url", "") ?: ""
+        if (legacyM3u.isNotBlank() || legacyHost.isNotBlank()) {
+            val migrated = PlaylistProfile(
+                name = "Unicorn TV Main",
+                m3uUrl = legacyM3u,
+                xtreamHost = legacyHost,
+                xtreamUser = legacyUser,
+                xtreamPass = legacyPass,
+                epgUrl = legacyEpg,
+                updateOnStartup = true,
+                autoDailyUpdate = true,
+                dailyUpdateHour = 4
+            )
+            playlists = listOf(migrated)
+            activeId = migrated.id
+        }
+    }
+
+    if (activeId.isBlank() && playlists.isNotEmpty()) {
+        activeId = playlists.first().id
+    }
+
+    val savedKey = prefs.getString("imdb_api_key", "")?.trim().orEmpty()
+
+    return IptvConfig(
+        playlists = playlists,
+        activePlaylistId = activeId,
+        imdbApiKey = savedKey.ifEmpty { DEFAULT_OMDB_API_KEY },
+        playIntroOnStart = prefs.getBoolean("play_intro", true),
+        autoPlayNextEpisode = prefs.getBoolean("auto_play_next_episode", true),
+        maxHeightPx = prefs.getInt("max_height_px", 720),
+        bufferSeconds = prefs.getInt("buffer_seconds", 25),
+        maxResolutionLabel = prefs.getString("max_resolution_label", "1080p") ?: "1080p",
+        lowLatencyMode = prefs.getBoolean("low_latency_mode", false)
+    )
+}
+
+private fun saveConfig(context: Context, config: IptvConfig) {
+    val prefs = context.getSharedPreferences("unicorn_tv_prefs", Context.MODE_PRIVATE)
+    prefs.edit()
+        .putString("playlists_json", serializePlaylistsJson(config.playlists))
+        .putString("active_playlist_id", config.activePlaylistId)
+        .putString("imdb_api_key", config.imdbApiKey.trim().ifEmpty { DEFAULT_OMDB_API_KEY })
+        .putBoolean("play_intro", config.playIntroOnStart)
+        .putBoolean("auto_play_next_episode", config.autoPlayNextEpisode)
+        .putInt("max_height_px", config.maxHeightPx)
+        .putInt("buffer_seconds", config.bufferSeconds)
+        .putString("max_resolution_label", config.maxResolutionLabel)
+        .putBoolean("low_latency_mode", config.lowLatencyMode)
+        .apply()
+}
+
+private fun getDvrDir(context: Context): File {
+    val base = context.getExternalFilesDir("dvr_recordings") ?: File(context.filesDir, "dvr_recordings")
+    if (!base.exists()) base.mkdirs()
+    return base
+}
+
+private fun listSavedRecordings(context: Context): List<DvrRecordingItem> {
+    val dir = getDvrDir(context)
+    val files = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+    return files.map { file ->
+        val cleanBase = file.nameWithoutExtension
+        val parts = cleanBase.split("___", limit = 2)
+        val chName = parts.getOrNull(0)?.replace('_', ' ') ?: "Live TV"
+        val title = parts.getOrNull(1)?.replace('_', ' ') ?: cleanBase
+        DvrRecordingItem(
+            title = title,
+            channelName = chName,
+            filePath = file.absolutePath,
+            sizeMb = (file.length() / (1024L * 1024L)).coerceAtLeast(0L),
+            recordedAtMs = file.lastModified()
+        )
+    }
+}
+
+private fun isDailyUpdateDue(profile: PlaylistProfile, nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (!profile.autoDailyUpdate) return false
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = nowMs
+        set(Calendar.HOUR_OF_DAY, profile.dailyUpdateHour.coerceIn(0, 23))
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    var scheduledMs = cal.timeInMillis
+    if (scheduledMs > nowMs) {
+        scheduledMs -= 24L * 3600_000L
+    }
+    return profile.lastUpdatedMs < scheduledMs
+}
+
+private fun openHttpConnection(urlStr: String, connectTimeoutMs: Int = 20000, readTimeoutMs: Int = 90000): HttpURLConnection {
+    return (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        connectTimeout = connectTimeoutMs
+        readTimeout = readTimeoutMs
+        requestMethod = "GET"
+        setRequestProperty("User-Agent", "UnicornTV/2.0 (AndroidTV)")
+        setRequestProperty("Accept-Encoding", "identity")
+    }
+}
+
+private fun httpGetSmallText(urlStr: String, timeoutMs: Int = 20000): String {
+    val conn = openHttpConnection(urlStr, timeoutMs, timeoutMs)
+    return try {
+        val code = conn.responseCode
+        if (code !in 200..299) throw IllegalStateException("HTTP $code")
+        BufferedReader(InputStreamReader(BufferedInputStream(conn.inputStream, 32768), Charsets.UTF_8)).use {
+            it.readText()
+        }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private suspend fun fetchImageBitmap(urlStr: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    val trimmed = urlStr.trim()
+    if (trimmed.isEmpty() || trimmed == "N/A" || !trimmed.startsWith("http")) return@withContext null
+    runCatching {
+        val conn = openHttpConnection(trimmed, connectTimeoutMs = 7000, readTimeoutMs = 10000)
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            BufferedInputStream(conn.inputStream, 32768).use { input ->
+                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                BitmapFactory.decodeStream(input, null, opts)?.asImageBitmap()
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+}
+
+private fun streamXtreamItems(
+    urlStr: String,
+    catMap: Map<String, String>,
+    kind: MediaKind,
+    base: String,
+    user: String,
+    pass: String,
+    outList: MutableList<MediaEntry>
+) {
+    val conn = openHttpConnection(urlStr, connectTimeoutMs = 20000, readTimeoutMs = 120000)
+    try {
+        val code = conn.responseCode
+        if (code !in 200..299) throw IllegalStateException("HTTP $code")
         val reader = JsonReader(InputStreamReader(BufferedInputStream(conn.inputStream, 65536), Charsets.UTF_8))
         reader.isLenient = true
         if (reader.peek() == JsonToken.BEGIN_OBJECT) {
