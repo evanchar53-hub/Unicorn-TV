@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Required for IPTV streams, Xtream/M3U playlists, XMLTV EPG, and OMDb lookups -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Declare TV & D-pad compatibility without blocking non-touchscreen Fire TV / Android TV devices -->
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
@@ -32,13 +30,11 @@
             android:launchMode="singleTask"
             android:screenOrientation="landscape">
 
-            <!-- Standard Android Launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Fire TV / Android TV Leanback Launcher -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -49,231 +45,7 @@
     </application>
 
 </manifest>
-tion == KeyEvent.ACTION_DOWN) {
-                pressedMask or mapped
-            } else {
-                pressedMask and mapped.inv()
-            }
-            nesCore.setButtons(pressedMask)
-            return true
-        }
-
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-            pressedMask = 0
-            nesCore.setButtons(0)
-            activeRomTitle = null
-            return true
-        }
-
-        return super.dispatchKeyEvent(event)
-    }
-
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (!showIntroVideo &&
-            activeRomTitle != null &&
-            event.isFromSource(InputDevice.SOURCE_JOYSTICK) &&
-            event.action == MotionEvent.ACTION_MOVE
-        ) {
-            val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
-            val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-            val stickX = event.getAxisValue(MotionEvent.AXIS_X)
-            val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
-
-            var mask = pressedMask and
-                (NesButtons.LEFT or NesButtons.RIGHT or NesButtons.UP or NesButtons.DOWN).inv()
-            if (hatX < -0.5f || stickX < -0.5f) mask = mask or NesButtons.LEFT
-            if (hatX > 0.5f || stickX > 0.5f) mask = mask or NesButtons.RIGHT
-            if (hatY < -0.5f || stickY < -0.5f) mask = mask or NesButtons.UP
-            if (hatY > 0.5f || stickY > 0.5f) mask = mask or NesButtons.DOWN
-
-            pressedMask = mask
-            nesCore.setButtons(pressedMask)
-            return true
-        }
-        return super.onGenericMotionEvent(event)
-    }
-}
-
-@Composable
-private fun IntroVideoScreen(onFinished: () -> Unit) {
-    val context = LocalContext.current
-    val rawResId = remember {
-        context.resources.getIdentifier("nes_dragon_intro", "raw", context.packageName)
-    }
-
-    LaunchedEffect(rawResId) {
-        if (rawResId == 0) {
-            onFinished()
-        }
-    }
-
-    if (rawResId == 0) return
-
-    val videoUri = remember(rawResId) {
-        Uri.parse("android.resource://${context.packageName}/$rawResId")
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .clickable { onFinished() },
-        contentAlignment = Alignment.Center
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                VideoView(ctx).apply {
-                    setVideoURI(videoUri)
-                    setOnPreparedListener { mp ->
-                        mp.isLooping = false
-                        start()
-                    }
-                    setOnCompletionListener {
-                        onFinished()
-                    }
-                    setOnErrorListener { _, _, _ ->
-                        onFinished()
-                        true
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        Text(
-            text = "PRESS ANY BUTTON TO SKIP",
-            color = DragonPalette.Gold.copy(alpha = 0.75f),
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(24.dp)
-        )
-    }
-}
-
-private fun loadAssetsRoms(context: Context): List<BundledRom> {
-    val romEntries = context.assets.list("roms") ?: emptyArray()
-    val coverEntries = context.assets.list("covers") ?: emptyArray()
-    val coverByBaseName = coverEntries
-        .filter {
-            it.endsWith(".png", ignoreCase = true) ||
-                it.endsWith(".jpg", ignoreCase = true) ||
-                it.endsWith(".jpeg", ignoreCase = true) ||
-                it.endsWith(".webp", ignoreCase = true)
-        }
-        .associateBy { it.substringBeforeLast('.').lowercase() }
-
-    return romEntries
-        .filter { it.endsWith(".nes", ignoreCase = true) }
-        .sorted()
-        .map { fileName ->
-            val baseName = fileName.substringBeforeLast('.')
-            val matchedCover = coverByBaseName[baseName.lowercase()]
-            BundledRom(
-                title = baseName.replace('_', ' '),
-                assetPath = "roms/$fileName",
-                coverAssetPath = matchedCover?.let { "covers/$it" }
-            )
-        }
-}
-
-@Composable
-private fun DragonBannerHeader(
-    bannerBitmap: ImageBitmap,
-    iconBitmap: ImageBitmap,
-    focusedRom: BundledRom?,
-    totalRoms: Int,
-    onOpenLunaMapper: () -> Unit
-) {
-    val pixelShape = RoundedCornerShape(2.dp)
-    val previewArt = rememberAssetCoverBitmap(
-        coverAssetPath = focusedRom?.coverAssetPath,
-        fallback = iconBitmap
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(124.dp)
-            .background(DragonPalette.PanelBg, pixelShape)
-            .border(2.dp, DragonPalette.Crimson, pixelShape)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Image(
-            bitmap = bannerBitmap,
-            contentDescription = "NES Dragon Banner",
-            contentScale = ContentScale.Fit,
-            filterQuality = FilterQuality.None,
-            modifier = Modifier
-                .fillMaxHeight()
-                .aspectRatio(16f / 9f)
-                .border(1.dp, DragonPalette.Gold, pixelShape)
-        )
-
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .background(DragonPalette.VoidBg, pixelShape)
-                .border(1.dp, DragonPalette.BorderDim, pixelShape)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Image(
-                bitmap = previewArt,
-                contentDescription = "Selected Cartridge Cover",
-                contentScale = ContentScale.Fit,
-                filterQuality = FilterQuality.Low,
-                modifier = Modifier
-                    .size(72.dp)
-                    .border(
-                        width = 2.dp,
-                        color = if (focusedRom != null) DragonPalette.Gold else DragonPalette.BorderDim,
-                        shape = pixelShape
-                    )
-            )
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (focusedRom != null) {
-                        "SELECTED: ${focusedRom.title.uppercase()}"
-                    } else {
-                        "CARTRIDGE BAY ($totalRoms ROMS)"
-                    },
-                    color = DragonPalette.Gold,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.ExtraBold,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = focusedRom?.assetPath ?: "assets/roms/*.nes",
-                    color = DragonPalette.Ember,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "DPAD: SCROLL  |  A: START",
-                    color = DragonPalette.TextMuted,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
-        }
-
-        Button(
-            onClick = onOpenLunaMapper,
-            shape = pixelShape,
-            colors = ButtonDefaults.buttonColors(
+faults.buttonColors(
                 containerColor = DragonPalette.Crimson,
                 contentColor = DragonPalette.Gold
             )
