@@ -44,201 +44,54 @@
 
     </application>
 
+</manif<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
+    <application
+        android:allowBackup="true"
+        android:banner="@drawable/tv_banner"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="Unicorn TV"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:banner="@drawable/tv_banner"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+
+        </activity>
+
+    </application>
+
 </manifest>
-faults.buttonColors(
-                containerColor = DragonPalette.Crimson,
-                contentColor = DragonPalette.Gold
-            )
-        ) {
-            Text(
-                text = "LUNA PAD MAP",
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-@Composable
-private fun DragonRomSelectorScreen(
-    onLaunchRom: (BundledRom) -> Unit,
-    onOpenLunaMapper: () -> Unit
-) {
-    val context = LocalContext.current
-    val roms = remember { loadAssetsRoms(context) }
-    var focusedRom by remember { mutableStateOf(roms.firstOrNull()) }
-    val cardShape = RoundedCornerShape(2.dp)
-
-    val dragonIconBitmap = rememberDrawableBitmap("nes_dragon_icon")
-    val dragonBannerBitmap = rememberDrawableBitmap("nes_dragon_banner_art")
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DragonPalette.VoidBg)
-            .padding(24.dp)
-    ) {
-        DragonBannerHeader(
-            bannerBitmap = dragonBannerBitmap,
-            iconBitmap = dragonIconBitmap,
-            focusedRom = focusedRom,
-            totalRoms = roms.size,
-            onOpenLunaMapper = onOpenLunaMapper
-        )
-        Spacer(modifier = Modifier.height(18.dp))
-
-        if (roms.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "NO CARTRIDGES FOUND IN app/src/main/assets/roms/",
-                    color = DragonPalette.Ember,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(bottom = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                items(roms) { rom ->
-                    var isFocused by remember { mutableStateOf(false) }
-                    val hasSave = remember(rom.title) {
-                        SaveStateManager.hasSaveState(context, rom.title, 1)
-                    }
-                    val cardArt = rememberAssetCoverBitmap(
-                        coverAssetPath = rom.coverAssetPath,
-                        fallback = dragonIconBitmap
-                    )
-
-                    Card(
-                        shape = cardShape,
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isFocused) DragonPalette.PanelFocused else DragonPalette.PanelBg
-                        ),
-                        border = BorderStroke(
-                            width = if (isFocused) 3.dp else 1.dp,
-                            color = if (isFocused) DragonPalette.Gold else DragonPalette.BorderDim
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged {
-                                isFocused = it.isFocused
-                                if (it.isFocused) {
-                                    focusedRom = rom
-                                }
-                            }
-                            .focusable()
-                            .clickable { onLaunchRom(rom) }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .background(DragonPalette.VoidBg, cardShape)
-                                    .border(
-                                        width = if (isFocused) 2.dp else 1.dp,
-                                        color = if (isFocused) DragonPalette.Crimson else DragonPalette.BorderDim,
-                                        shape = cardShape
-                                    )
-                            ) {
-                                Image(
-                                    bitmap = cardArt,
-                                    contentDescription = "${rom.title} Cover",
-                                    contentScale = ContentScale.Fit,
-                                    filterQuality = FilterQuality.Low,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isFocused) "> ${rom.title.uppercase()}" else rom.title.uppercase(),
-                                    color = if (isFocused) DragonPalette.Gold else DragonPalette.TextMain,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = if (hasSave) "SAVED SLOT 1 READY" else "[${rom.assetPath}]",
-                                    color = if (hasSave) DragonPalette.Gold else if (isFocused) DragonPalette.Ember else DragonPalette.TextMuted,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LunaMapperScreen(
-    controllerMapper: ControllerMapper,
-    listeningForButton: Int?,
-    remapVersion: Int,
-    onSelectButtonToBind: (Int) -> Unit,
-    onResetDefaults: () -> Unit,
-    onClose: () -> Unit
-) {
-    val shape = RoundedCornerShape(2.dp)
-    val buttonRows = remember {
-        listOf(
-            MapperRowItem("NES A BUTTON", NesButtons.A),
-            MapperRowItem("NES B BUTTON", NesButtons.B),
-            MapperRowItem("NES START", NesButtons.START),
-            MapperRowItem("NES SELECT", NesButtons.SELECT),
-            MapperRowItem("D-PAD UP", NesButtons.UP),
-            MapperRowItem("D-PAD DOWN", NesButtons.DOWN),
-            MapperRowItem("D-PAD LEFT", NesButtons.LEFT),
-            MapperRowItem("D-PAD RIGHT", NesButtons.RIGHT)
-        )
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DragonPalette.VoidBg)
-            .padding(28.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "LUNA CONTROLLER MAPPING (BLUETOOTH)",
-                color = DragonPalette.Gold,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.ExtraBold,
-                style = MaterialTheme.typography.headlineSmall
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onResetDefaults,
-                    shape = shape,
-                    colors = ButtonDefaults.buttonColors(containerColor = DragonPalette.PanelBg)
-                ) {
-                    Text(
-                        text = "RESET",
-                        color = DragonPalette.TextMain,
-                        fontFamily = FontFamily.Monospace
-                    )
+             )
                 }
                 Button(
                     onClick = onClose,
