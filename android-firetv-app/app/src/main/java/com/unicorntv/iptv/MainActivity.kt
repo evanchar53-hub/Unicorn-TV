@@ -470,7 +470,11 @@ private fun isDailyUpdateDue(profile: PlaylistProfile, nowMs: Long = System.curr
     return profile.lastUpdatedMs < scheduledMs
 }
 
-private fun openHttpConnection(urlStr: String, connectTimeoutMs: Int = 20000, readTimeoutMs: Int = 90000): HttpURLConnection {
+private fun openHttpConnection(
+    urlStr: String,
+    connectTimeoutMs: Int = 20000,
+    readTimeoutMs: Int = 90000
+): HttpURLConnection {
     return (URL(urlStr).openConnection() as HttpURLConnection).apply {
         connectTimeout = connectTimeoutMs
         readTimeout = readTimeoutMs
@@ -523,4 +527,1566 @@ private fun streamXtreamItems(
     try {
         val code = conn.responseCode
         if (code !in 200..299) throw IllegalStateException("HTTP $code")
-        val reader = JsonReader(InputStreamReader(BufferedInputStream(conn.inputStream, 6
+        val reader = JsonReader(InputStreamReader(BufferedInputStream(conn.inputStream, 65536), Charsets.UTF_8))
+        reader.isLenient = true
+        if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+            reader.beginObject()
+            while (reader.hasNext()) {
+                val key = reader.nextName()
+                if (reader.peek() == JsonToken.BEGIN_ARRAY && (key == "streams" || key == "vod_streams" || key == "series" || key == "data")) {
+                    readJsonArrayItems(reader, catMap, kind, base, user, pass, outList)
+                } else {
+                    reader.skipValue()
+                }
+            }
+            reader.endObject()
+        } else if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+            readJsonArrayItems(reader, catMap, kind, base, user, pass, outList)
+        }
+        reader.close()
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun readJsonArrayItems(
+    reader: JsonReader,
+    catMap: Map<String, String>,
+    kind: MediaKind,
+    base: String,
+    user: String,
+    pass: String,
+    outList: MutableList<MediaEntry>
+) {
+    reader.beginArray()
+    while (reader.hasNext()) {
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+            reader.skipValue()
+            continue
+        }
+        var streamId = ""
+        var seriesId = ""
+        var altId = ""
+        var name = ""
+        var catId = ""
+        var catNameRaw = ""
+        var epgId = ""
+        var logoUrl = ""
+        var ext = "mp4"
+        var plot = ""
+
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val field = reader.nextName()
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull()
+                continue
+            }
+            when (field) {
+                "stream_id" -> streamId = readScalarAsString(reader)
+                "series_id" -> seriesId = readScalarAsString(reader)
+                "vod_id", "id" -> if (altId.isEmpty()) altId = readScalarAsString(reader)
+                "name", "title" -> if (name.isEmpty()) name = readScalarAsString(reader)
+                "category_id" -> catId = readScalarAsString(reader)
+                "category_name" -> catNameRaw = readScalarAsString(reader)
+                "epg_channel_id" -> epgId = readScalarAsString(reader)
+                "stream_icon", "cover" -> if (logoUrl.isEmpty()) logoUrl = readScalarAsString(reader)
+                "plot" -> plot = readScalarAsString(reader)
+                "container_extension" -> {
+                    val v = readScalarAsString(reader)
+                    if (v.isNotBlank()) ext = v
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+
+        val resolvedId = when (kind) {
+            MediaKind.SERIES -> seriesId.ifBlank { altId }.ifBlank { streamId }
+            else -> streamId.ifBlank { altId }
+        }
+        if (resolvedId.isBlank()) continue
+
+        val defaultCat = when (kind) {
+            MediaKind.LIVE -> "Live TV"
+            MediaKind.MOVIE -> "Movies"
+            MediaKind.SERIES -> "Series"
+            MediaKind.DVR -> "DVR"
+        }
+        val category = catMap[catId] ?: catNameRaw.ifBlank { defaultCat }
+        val finalName = name.ifBlank { "$defaultCat $resolvedId" }
+        val url = when (kind) {
+            MediaKind.LIVE -> "$base/live/$user/$pass/$resolvedId.ts"
+            MediaKind.MOVIE -> "$base/movie/$user/$pass/$resolvedId.$ext"
+            MediaKind.SERIES -> "$base/player_api.php?username=${Uri.encode(user)}&password=${Uri.encode(pass)}&action=get_series_info&series_id=$resolvedId"
+            MediaKind.DVR -> "$base/live/$user/$pass/$resolvedId.ts"
+        }
+
+        outList.add(
+            MediaEntry(
+                id = resolvedId,
+                name = finalName,
+                category = category,
+                streamUrl = url,
+                epgId = epgId,
+                logoUrl = logoUrl,
+                kind = kind,
+                plot = plot
+            )
+        )
+    }
+    reader.endArray()
+}
+
+private fun readScalarAsString(reader: JsonReader): String {
+    return when (reader.peek()) {
+        JsonToken.STRING -> reader.nextString()
+        JsonToken.NUMBER -> reader.nextString()
+        JsonToken.BOOLEAN -> reader.nextBoolean().toString()
+        else -> {
+            reader.skipValue()
+            ""
+        }
+    }
+}
+
+private fun streamM3uFromUrl(
+    m3uUrl: String,
+    liveOut: MutableList<MediaEntry>,
+    movieOut: MutableList<MediaEntry>,
+    seriesOut: MutableList<MediaEntry>
+) {
+    val conn = openHttpConnection(m3uUrl, connectTimeoutMs = 20000, readTimeoutMs = 120000)
+    try {
+        val code = conn.responseCode
+        if (code !in 200..299) throw IllegalStateException("HTTP $code")
+        BufferedReader(InputStreamReader(BufferedInputStream(conn.inputStream, 65536), Charsets.UTF_8), 65536).use { reader ->
+            var pendingName = ""
+            var pendingGroup = "General"
+            var pendingTvgId = ""
+            var pendingLogo = ""
+            var index = 0
+
+            while (true) {
+                val rawLine = reader.readLine() ?: break
+                val line = rawLine.trim()
+                if (line.startsWith("#EXTINF:")) {
+                    pendingGroup = extractAttr(line, "group-title").ifBlank { "General" }
+                    pendingTvgId = extractAttr(line, "tvg-id")
+                    pendingLogo = extractAttr(line, "tvg-logo")
+                    pendingName = line.substringAfterLast(",").trim()
+                } else if (line.startsWith("http://") || line.startsWith("https://")) {
+                    index++
+                    val lower = line.lowercase()
+                    val groupLower = pendingGroup.lowercase()
+                    val kind = when {
+                        lower.contains("/movie/") || lower.endsWith(".mp4") || lower.endsWith(".mkv") || groupLower.contains("vod") || groupLower.contains("movie") -> MediaKind.MOVIE
+                        lower.contains("/series/") || groupLower.contains("series") -> MediaKind.SERIES
+                        else -> MediaKind.LIVE
+                    }
+                    val target = when (kind) {
+                        MediaKind.LIVE, MediaKind.DVR -> liveOut
+                        MediaKind.MOVIE -> movieOut
+                        MediaKind.SERIES -> seriesOut
+                    }
+                    target.add(
+                        MediaEntry(
+                            id = "m3u_$index",
+                            name = pendingName.ifBlank { "Channel $index" },
+                            category = pendingGroup,
+                            streamUrl = line,
+                            epgId = pendingTvgId,
+                            logoUrl = pendingLogo,
+                            kind = kind
+                        )
+                    )
+                    pendingName = ""
+                    pendingLogo = ""
+                }
+            }
+        }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun extractAttr(line: String, attr: String): String {
+    val marker = "$attr=\""
+    val start = line.indexOf(marker)
+    if (start == -1) return ""
+    val valueStart = start + marker.length
+    val end = line.indexOf('"', valueStart)
+    return if (end > valueStart) line.substring(valueStart, end) else ""
+}
+
+private fun parseCategoryMap(jsonText: String): Map<String, String> {
+    val map = mutableMapOf<String, String>()
+    runCatching {
+        val trimmed = jsonText.trim()
+        if (!trimmed.startsWith("[")) return@runCatching
+        val arr = JSONArray(trimmed)
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("category_id").ifBlank { obj.optString("id") }
+            val name = obj.optString("category_name").ifBlank { obj.optString("name") }
+            if (id.isNotBlank() && name.isNotBlank()) map[id] = name
+        }
+    }
+    return map
+}
+
+private fun cleanTitleAndYear(rawName: String): Pair<String, String?> {
+    val yearMatch = Regex("""\b(19\d{2}|20\d{2})\b""").find(rawName)?.value
+    val cleaned = rawName
+        .replace(Regex("""^\|?[A-Z0-9 /+_-]{1,12}\|\s*"""), "")
+        .replace(Regex("""^[A-Z]{2,5}\s*[-:|]\s*"""), "")
+        .replace(Regex("""\[[^\]]*\]|\([^)]*\)"""), " ")
+        .replace(
+            Regex("""\b(4K|UHD|FHD|HD|1080p|720p|2160p|HDR|HEVC|x264|x265|WEB-DL|BLURAY|UNCUT|EXTENDED|REMASTERED)\b""", RegexOption.IGNORE_CASE),
+            " "
+        )
+        .replace(Regex("""\s+[-–]\s*$"""), "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    return cleaned to yearMatch
+}
+
+private suspend fun fetchImDbInfo(
+    apiKey: String,
+    rawTitle: String,
+    fallbackPoster: String,
+    isSeries: Boolean
+): ImDbMetadata? = withContext(Dispatchers.IO) {
+    val key = apiKey.trim().ifEmpty { DEFAULT_OMDB_API_KEY }
+    val (cleanTitle, year) = cleanTitleAndYear(rawTitle)
+    if (cleanTitle.isBlank()) return@withContext null
+
+    val typeParam = if (isSeries) "series" else "movie"
+    val yearParam = year?.let { "&y=${Uri.encode(it)}" } ?: ""
+    val urlWithYear = "https://www.omdbapi.com/?apikey=${Uri.encode(key)}&t=${Uri.encode(cleanTitle)}$yearParam&type=$typeParam"
+    val urlNoYear = "https://www.omdbapi.com/?apikey=${Uri.encode(key)}&t=${Uri.encode(cleanTitle)}&type=$typeParam"
+
+    runCatching {
+        var obj = JSONObject(httpGetSmallText(urlWithYear, timeoutMs = 12000))
+        if (!obj.optString("Response").equals("True", ignoreCase = true) && year != null) {
+            obj = JSONObject(httpGetSmallText(urlNoYear, timeoutMs = 12000))
+        }
+        if (!obj.optString("Response").equals("True", ignoreCase = true)) {
+            return@runCatching null
+        }
+        val omdbPoster = obj.optString("Poster", "").takeIf { it.isNotBlank() && it != "N/A" }
+        val finalPoster = omdbPoster ?: fallbackPoster.takeIf { it.isNotBlank() && it != "N/A" } ?: ""
+        ImDbMetadata(
+            imdbId = obj.optString("imdbID", ""),
+            title = obj.optString("Title", cleanTitle),
+            year = obj.optString("Year", year ?: ""),
+            rated = obj.optString("Rated", ""),
+            rating = obj.optString("imdbRating", "N/A"),
+            genre = obj.optString("Genre", ""),
+            runtime = obj.optString("Runtime", ""),
+            director = obj.optString("Director", ""),
+            actors = obj.optString("Actors", ""),
+            plot = obj.optString("Plot", ""),
+            posterUrl = finalPoster
+        )
+    }.getOrNull()
+}
+
+private suspend fun fetchSeriesEpisodes(seriesInfoUrl: String): List<SeriesEpisode> = withContext(Dispatchers.IO) {
+    runCatching {
+        val root = JSONObject(httpGetSmallText(seriesInfoUrl, timeoutMs = 25000))
+        val episodesObj = root.optJSONObject("episodes") ?: return@runCatching emptyList()
+        val base = seriesInfoUrl.substringBefore("/player_api.php")
+        val query = seriesInfoUrl.substringAfter("?")
+        val user = Regex("""username=([^&]+)""").find(query)?.groupValues?.getOrNull(1) ?: ""
+        val pass = Regex("""password=([^&]+)""").find(query)?.groupValues?.getOrNull(1) ?: ""
+
+        val out = mutableListOf<SeriesEpisode>()
+        val keys = episodesObj.keys()
+        while (keys.hasNext()) {
+            val seasonKey = keys.next()
+            val seasonNum = seasonKey.toIntOrNull() ?: 1
+            val arr = episodesObj.optJSONArray(seasonKey) ?: continue
+            for (i in 0 until arr.length()) {
+                val ep = arr.optJSONObject(i) ?: continue
+                val epId = ep.optString("id")
+                if (epId.isBlank()) continue
+                val epNum = ep.optInt("episode_num", i + 1)
+                val title = ep.optString("title", "Episode $epNum")
+                val ext = ep.optString("container_extension", "mp4").ifBlank { "mp4" }
+                val info = ep.optJSONObject("info")
+                val plot = info?.optString("plot", "") ?: ""
+                val duration = info?.optString("duration", "") ?: ""
+                out.add(
+                    SeriesEpisode(
+                        id = epId,
+                        season = seasonNum,
+                        episodeNum = epNum,
+                        title = title,
+                        streamUrl = "$base/series/$user/$pass/$epId.$ext",
+                        plot = plot,
+                        duration = duration
+                    )
+                )
+            }
+        }
+        out.sortedWith(compareBy({ it.season }, { it.episodeNum }))
+    }.getOrDefault(emptyList())
+}
+
+private suspend fun fetchCatalogForPlaylist(
+    playlist: PlaylistProfile,
+    onProgress: (String) -> Unit
+): LoadedCatalog = withContext(Dispatchers.IO) {
+    val liveList = mutableListOf<MediaEntry>()
+    val movieList = mutableListOf<MediaEntry>()
+    val seriesList = mutableListOf<MediaEntry>()
+    val warnings = mutableListOf<String>()
+
+    val cleanHost = playlist.xtreamHost.trim().removeSuffix("/")
+    val user = playlist.xtreamUser.trim()
+    val pass = playlist.xtreamPass.trim()
+    val hasXtream = cleanHost.isNotBlank() && user.isNotBlank() && pass.isNotBlank()
+
+    try {
+        if (hasXtream) {
+            val base = if (cleanHost.startsWith("http")) cleanHost else "http://$cleanHost"
+            val apiBase = "$base/player_api.php?username=${Uri.encode(user)}&password=${Uri.encode(pass)}"
+
+            onProgress("[${playlist.name}] Streaming all Live TV channels...")
+            val liveCatMap = parseCategoryMap(
+                runCatching { httpGetSmallText("$apiBase&action=get_live_categories", timeoutMs = 30000) }.getOrDefault("[]")
+            )
+            runCatching {
+                streamXtreamItems("$apiBase&action=get_live_streams", liveCatMap, MediaKind.LIVE, base, user, pass, liveList)
+            }.onFailure { warnings.add("Live: ${it.message}") }
+
+            onProgress("[${playlist.name}] Streaming all VOD Movies...")
+            val vodCatMap = parseCategoryMap(
+                runCatching { httpGetSmallText("$apiBase&action=get_vod_categories", timeoutMs = 30000) }.getOrDefault("[]")
+            )
+            runCatching {
+                streamXtreamItems("$apiBase&action=get_vod_streams", vodCatMap, MediaKind.MOVIE, base, user, pass, movieList)
+            }.onFailure { warnings.add("VOD: ${it.message}") }
+
+            onProgress("[${playlist.name}] Streaming all TV Series...")
+            val serCatMap = parseCategoryMap(
+                runCatching { httpGetSmallText("$apiBase&action=get_series_categories", timeoutMs = 30000) }.getOrDefault("[]")
+            )
+            runCatching {
+                streamXtreamItems("$apiBase&action=get_series", serCatMap, MediaKind.SERIES, base, user, pass, seriesList)
+            }.onFailure { warnings.add("Series: ${it.message}") }
+        } else if (playlist.m3uUrl.isNotBlank()) {
+            onProgress("[${playlist.name}] Streaming full M3U playlist...")
+            runCatching {
+                streamM3uFromUrl(playlist.m3uUrl.trim(), liveList, movieList, seriesList)
+            }.onFailure { warnings.add("M3U: ${it.message}") }
+        }
+    } catch (e: Exception) {
+        warnings.add(e.localizedMessage ?: "Failed to load playlist")
+    }
+
+    onProgress("[${playlist.name}] Streaming 7-day XMLTV EPG guide...")
+    val epgUrl = playlist.epgUrl.trim().ifBlank {
+        if (hasXtream) {
+            val base = if (cleanHost.startsWith("http")) cleanHost else "http://$cleanHost"
+            "$base/xmltv.php?username=${Uri.encode(user)}&password=${Uri.encode(pass)}"
+        } else ""
+    }
+
+    val timelineMap = if (epgUrl.isNotBlank()) {
+        runCatching { fetchEpgTimelineMap(epgUrl) }
+            .onFailure { warnings.add("EPG: ${it.message}") }
+            .getOrDefault(emptyMap())
+    } else {
+        emptyMap()
+    }
+
+    LoadedCatalog(
+        live = liveList,
+        movies = movieList,
+        series = seriesList,
+        epgTimeline = timelineMap,
+        error = warnings.takeIf { it.isNotEmpty() }?.joinToString(" | ")
+    )
+}
+
+private fun fetchEpgTimelineMap(epgUrl: String): Map<String, List<EpgSlot>> {
+    val nowMs = System.currentTimeMillis()
+    val windowStart = nowMs - 2L * 3600_000L
+    val windowEnd = nowMs + 7L * 24L * 3600_000L
+    val grouped = mutableMapOf<String, MutableList<EpgSlot>>()
+
+    val fmt = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+
+    fun parseXmltvTime(raw: String): Long {
+        val normalized = if (raw.contains(" ")) raw else "$raw +0000"
+        return runCatching { fmt.parse(normalized)?.time ?: 0L }.getOrDefault(0L)
+    }
+
+    val conn = openHttpConnection(epgUrl, connectTimeoutMs = 20000, readTimeoutMs = 90000)
+    try {
+        BufferedInputStream(conn.inputStream, 65536).use { stream ->
+            val parser = Xml.newPullParser()
+            parser.setInput(stream, "UTF-8")
+            var event = parser.eventType
+            var inProgramme = false
+            var progChannel = ""
+            var progStart = 0L
+            var progStop = 0L
+            var progTitle = ""
+            var progDesc = ""
+
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        if (parser.name == "programme") {
+                            inProgramme = true
+                            progChannel = parser.getAttributeValue(null, "channel") ?: ""
+                            progStart = parseXmltvTime(parser.getAttributeValue(null, "start") ?: "")
+                            progStop = parseXmltvTime(parser.getAttributeValue(null, "stop") ?: "")
+                            progTitle = ""
+                            progDesc = ""
+                        } else if (inProgramme && parser.name == "title") {
+                            progTitle = parser.nextText()
+                        } else if (inProgramme && parser.name == "desc") {
+                            progDesc = parser.nextText()
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        if (parser.name == "programme" && inProgramme) {
+                            if (progChannel.isNotBlank() && progTitle.isNotBlank() && progStop >= windowStart && progStart <= windowEnd) {
+                                val list = grouped.getOrPut(progChannel) { mutableListOf() }
+                                if (list.size < 96) {
+                                    list.add(EpgSlot(progTitle, progDesc, progStart, progStop))
+                                }
+                            }
+                            inProgramme = false
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+        }
+    } finally {
+        conn.disconnect()
+    }
+    return grouped.mapValues { (_, list) -> list.sortedBy { it.startMs } }
+}
+
+private enum class TvSection(val title: String, val icon: ImageVector) {
+    SETUP("Live TV & EPG Setup", Icons.Default.LiveTv),
+    GUIDE("TV Guide (EPG)", Icons.Default.CalendarMonth),
+    FAVORITES("Favorites", Icons.Default.Star),
+    MULTIVIEW("Multi-View", Icons.Default.GridView),
+    MOVIES("Movies (VOD)", Icons.Default.Movie),
+    SERIES("Series", Icons.Default.Tv),
+    DVR("DVR & Recordings", Icons.Default.FiberManualRecord),
+    SPEED_OPTIMIZER("Speed Optimizer", Icons.Default.Speed),
+    SETTINGS("Settings", Icons.Default.Settings)
+}
+
+@Composable
+fun UnicornTvApp() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var config by remember { mutableStateOf(loadConfig(context)) }
+    var showIntro by remember { mutableStateOf(config.playIntroOnStart) }
+    var selectedSection by remember { mutableStateOf(TvSection.SETUP) }
+    var catalog by remember { mutableStateOf(LoadedCatalog()) }
+    var isLoadingCatalog by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf("") }
+
+    var watchingChannel by remember { mutableStateOf<MediaEntry?>(null) }
+    var activeLiveChannel by remember { mutableStateOf<MediaEntry?>(null) }
+    var isFullScreenTv by remember { mutableStateOf(false) }
+    var streamError by remember { mutableStateOf<String?>(null) }
+    var episodeEndedTrigger by remember { mutableIntStateOf(0) }
+
+    var bingeQueue by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var bingeIndex by remember { mutableIntStateOf(0) }
+
+    var favoriteChannelIds by remember { mutableStateOf(loadFavoriteChannelIds(context)) }
+    var customMediaLists by remember { mutableStateOf(loadCustomMediaLists(context)) }
+
+    var watchedEpisodeIds by remember { mutableStateOf(loadWatchedEpisodeIds(context)) }
+    var episodeProgressMap by remember { mutableStateOf(loadEpisodeProgressMap(context)) }
+    var episodePositionMap by remember { mutableStateOf(loadEpisodePositionMap(context)) }
+
+    var guideCategory by remember { mutableStateOf("All") }
+
+    var movieCategory by remember { mutableStateOf("All") }
+    var movieSearch by remember { mutableStateOf("") }
+    var movieSelectedEntry by remember { mutableStateOf<MediaEntry?>(null) }
+
+    var seriesCategory by remember { mutableStateOf("All") }
+    var seriesSearch by remember { mutableStateOf("") }
+    var seriesSelectedEntry by remember { mutableStateOf<MediaEntry?>(null) }
+    var seriesSelectedSeason by remember { mutableIntStateOf(1) }
+
+    var recordingJob by remember { mutableStateOf<Job?>(null) }
+    var activeRecordingLabel by remember { mutableStateOf<String?>(null) }
+    var recordings by remember { mutableStateOf(listSavedRecordings(context)) }
+    val scheduledRecordings = remember { mutableStateListOf<ScheduledRecording>() }
+
+    val tvPlayer = remember(config.bufferSeconds, config.maxHeightPx) {
+        val bufferMs = (config.bufferSeconds * 1000).coerceIn(5000, 40000)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(bufferMs, bufferMs * 2, 2000, 3000)
+            .build()
+
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(15_000L)
+            .setSeekForwardIncrementMs(15_000L)
+            .build()
+            .apply {
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setMaxVideoSize(3840, config.maxHeightPx)
+                    .build()
+                playWhenReady = true
+            }
+    }
+
+    fun toggleFavoriteChannel(channelId: String) {
+        if (channelId.isBlank()) return
+        val next = favoriteChannelIds.toMutableSet()
+        if (next.contains(channelId)) next.remove(channelId) else next.add(channelId)
+        favoriteChannelIds = next
+        saveFavoriteChannelIds(context, next)
+    }
+
+    fun createCustomList(rawName: String) {
+        val name = rawName.trim()
+        if (name.isBlank() || customMediaLists.containsKey(name)) return
+        val next = customMediaLists.toMutableMap().apply { put(name, emptySet()) }
+        customMediaLists = next
+        saveCustomMediaLists(context, next)
+    }
+
+    fun toggleEntryInCustomList(listName: String, entry: MediaEntry) {
+        val itemKey = mediaKeyFor(entry)
+        val next = customMediaLists.toMutableMap()
+        val currentSet = next[listName]?.toMutableSet() ?: mutableSetOf()
+        if (currentSet.contains(itemKey)) currentSet.remove(itemKey) else currentSet.add(itemKey)
+        next[listName] = currentSet.toSet()
+        customMediaLists = next
+        saveCustomMediaLists(context, next)
+    }
+
+    fun toggleEpisodeWatched(episodeKey: String, forceWatched: Boolean? = null) {
+        if (episodeKey.isBlank()) return
+        val next = watchedEpisodeIds.toMutableSet()
+        val shouldMark = forceWatched ?: !next.contains(episodeKey)
+        if (shouldMark) next.add(episodeKey) else next.remove(episodeKey)
+        watchedEpisodeIds = next
+        saveWatchedEpisodeIds(context, next)
+    }
+
+    fun saveEpisodePlaybackCheckpoint(episodeKey: String, posMs: Long, durMs: Long) {
+        if (episodeKey.isBlank() || posMs < 0L) return
+        val prevPos = episodePositionMap[episodeKey] ?: 0L
+        val nearEnd = durMs != C.TIME_UNSET && durMs > 0L && posMs >= durMs - 1000L
+        if (abs(posMs - prevPos) < 5000L && !nearEnd) {
+            return
+        }
+
+        val nextPosMap = episodePositionMap.toMutableMap().apply {
+            put(episodeKey, posMs)
+        }
+        episodePositionMap = nextPosMap
+        saveEpisodePositionMap(context, nextPosMap)
+
+        if (durMs != C.TIME_UNSET && durMs > 0L) {
+            val fraction = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+            val prevFrac = episodeProgressMap[episodeKey] ?: 0f
+            val updatedFrac = maxOf(prevFrac, fraction)
+            val nextProgMap = episodeProgressMap.toMutableMap().apply {
+                put(episodeKey, updatedFrac)
+            }
+            episodeProgressMap = nextProgMap
+            saveEpisodeProgressMap(context, nextProgMap)
+            if (updatedFrac >= 0.92f) {
+                toggleEpisodeWatched(episodeKey, true)
+            }
+        }
+    }
+
+    LaunchedEffect(isFullScreenTv, watchingChannel?.episodeKey, watchingChannel?.kind) {
+        val current = watchingChannel
+        if (isFullScreenTv && current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
+            while (true) {
+                delay(4000L)
+                saveEpisodePlaybackCheckpoint(current.episodeKey, tvPlayer.currentPosition, tvPlayer.duration)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, tvPlayer, isFullScreenTv, selectedSection, watchingChannel?.episodeKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    val current = watchingChannel
+                    if (current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
+                        saveEpisodePlaybackCheckpoint(current.episodeKey, tvPlayer.currentPosition, tvPlayer.duration)
+                    }
+                    if (tvPlayer.isPlaying) {
+                        tvPlayer.pause()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (watchingChannel != null && (isFullScreenTv || selectedSection == TvSection.GUIDE)) {
+                        tvPlayer.playWhenReady = true
+                        tvPlayer.play()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun startStreamRecording(channelName: String, programTitle: String, streamUrl: String) {
+        if (streamUrl.isBlank()) return
+        recordingJob?.cancel()
+        val safeChannel = channelName.replace(Regex("""[^A-Za-z0-9._ -]"""), "_").replace(' ', '_').take(32)
+        val safeTitle = programTitle.replace(Regex("""[^A-Za-z0-9._ -]"""), "_").replace(' ', '_').take(40)
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(getDvrDir(context), "${safeChannel}___${safeTitle}_$stamp.ts")
+
+        activeRecordingLabel = "$channelName — $programTitle"
+        statusMessage = "Recording started: ${outFile.name}"
+
+        recordingJob = scope.launch(Dispatchers.IO) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = openHttpConnection(streamUrl, connectTimeoutMs = 15000, readTimeoutMs = 30000)
+                BufferedInputStream(conn.inputStream, 65536).use { input ->
+                    BufferedOutputStream(FileOutputStream(outFile), 65536).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            output.write(buf, 0, read)
+                        }
+                        output.flush()
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+                withContext(Dispatchers.Main) {
+                    activeRecordingLabel = null
+                    recordingJob = null
+                    recordings = listSavedRecordings(context)
+                    statusMessage = "DVR saved: ${outFile.name}"
+                }
+            }
+        }
+    }
+
+    fun stopStreamRecording() {
+        recordingJob?.cancel()
+        recordingJob = null
+        activeRecordingLabel = null
+        recordings = listSavedRecordings(context)
+    }
+
+    DisposableEffect(tvPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                streamError = error.errorCodeName
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_BUFFERING && watchingChannel?.kind == MediaKind.LIVE) {
+                    tvPlayer.playWhenReady = true
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    val current = watchingChannel
+                    if (current != null && current.kind == MediaKind.SERIES && current.episodeKey.isNotBlank()) {
+                        saveEpisodePlaybackCheckpoint(current.episodeKey, tvPlayer.duration.coerceAtLeast(0L), tvPlayer.duration)
+                        toggleEpisodeWatched(current.episodeKey, true)
+                    }
+                    episodeEndedTrigger++
+                }
+            }
+        }
+        tvPlayer.addListener(listener)
+        onDispose {
+            recordingJob?.cancel()
+            tvPlayer.removeListener(listener)
+            runCatching {
+                tvPlayer.stop()
+                tvPlayer.release()
+            }
+        }
+    }
+
+    fun playEntry(entry: MediaEntry, fullScreen: Boolean) {
+        streamError = null
+        episodeEndedTrigger = 0
+        val url = entry.streamUrl.trim()
+        val isDifferent = watchingChannel?.streamUrl != url
+        watchingChannel = entry
+        if (entry.kind == MediaKind.LIVE) {
+            activeLiveChannel = entry
+        }
+        if (url.isNotBlank()) {
+            if (isDifferent) {
+                tvPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+                tvPlayer.prepare()
+            }
+            if (entry.kind == MediaKind.SERIES && entry.episodeKey.isNotBlank()) {
+                val savedPos = episodePositionMap[entry.episodeKey] ?: 0L
+                val savedFrac = episodeProgressMap[entry.episodeKey] ?: 0f
+                if (savedPos > 2000L && savedFrac < 0.92f) {
+                    tvPlayer.seekTo(savedPos)
+                }
+            }
+        }
+        tvPlayer.playWhenReady = true
+        tvPlayer.play()
+        isFullScreenTv = fullScreen
+    }
+
+    fun loadPlaylistNow(playlist: PlaylistProfile, currentConfig: IptvConfig = config) {
+        if (playlist.m3uUrl.isBlank() && playlist.xtreamHost.isBlank()) return
+        isLoadingCatalog = true
+        statusMessage = "Updating '${playlist.name}'..."
+        scope.launch {
+            val loaded = fetchCatalogForPlaylist(playlist) { progress ->
+                statusMessage = progress
+            }
+            catalog = loaded
+            isLoadingCatalog = false
+
+            val nowMs = System.currentTimeMillis()
+            val updatedList = currentConfig.playlists.map { item ->
+                if (item.id == playlist.id) item.copy(lastUpdatedMs = nowMs) else item
+            }
+            val updatedCfg = currentConfig.copy(playlists = updatedList, activePlaylistId = playlist.id)
+            config = updatedCfg
+            saveConfig(context, updatedCfg)
+
+            if (activeLiveChannel == null) {
+                val firstLive = loaded.live.firstOrNull { !it.name.startsWith("#") } ?: loaded.live.firstOrNull()
+                if (firstLive != null) {
+                    playEntry(firstLive, fullScreen = false)
+                }
+            }
+            statusMessage = if (loaded.error != null) {
+                "'${playlist.name}' loaded with notice: ${loaded.error}"
+            } else {
+                "'${playlist.name}': ${loaded.live.size} Live, ${loaded.movies.size} Movies, ${loaded.series.size} Series, ${loaded.epgTimeline.size} EPG."
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val active = config.activePlaylist
+        if (active != null && (active.updateOnStartup || isDailyUpdateDue(active) || active.lastUpdatedMs == 0L)) {
+            loadPlaylistNow(active, config)
+        }
+    }
+
+    LaunchedEffect(config.activePlaylistId, config.playlists, scheduledRecordings.size) {
+        while (true) {
+            delay(30_000L)
+            val nowMs = System.currentTimeMillis()
+            val active = config.activePlaylist
+            if (!isLoadingCatalog && active != null && isDailyUpdateDue(active, nowMs)) {
+                loadPlaylistNow(active, config)
+            }
+            val dueRec = scheduledRecordings.firstOrNull { nowMs >= it.startMs }
+            if (dueRec != null && activeRecordingLabel == null) {
+                scheduledRecordings.remove(dueRec)
+                startStreamRecording(dueRec.channelName, dueRec.programTitle, dueRec.streamUrl)
+            }
+        }
+    }
+
+    if (showIntro) {
+        IntroVideoOverlay(onFinish = { showIntro = false })
+        return
+    }
+
+    if (isFullScreenTv && watchingChannel != null) {
+        val currentPlaying = watchingChannel!!
+        val nextEpEntry = if (currentPlaying.kind == MediaKind.SERIES && bingeQueue.isNotEmpty() && bingeIndex + 1 < bingeQueue.size) {
+            bingeQueue[bingeIndex + 1]
+        } else {
+            null
+        }
+
+        FullScreenCleanTvOverlay(
+            player = tvPlayer,
+            nextEpisode = nextEpEntry,
+            autoPlayNextEnabled = config.autoPlayNextEpisode,
+            episodeEndedTrigger = episodeEndedTrigger,
+            onWatchNext = { next ->
+                if (currentPlaying.kind == MediaKind.SERIES && currentPlaying.episodeKey.isNotBlank()) {
+                    saveEpisodePlaybackCheckpoint(currentPlaying.episodeKey, tvPlayer.duration.coerceAtLeast(0L), tvPlayer.duration)
+                    toggleEpisodeWatched(currentPlaying.episodeKey, true)
+                }
+                val nextIdx = bingeIndex + 1
+                bingeIndex = nextIdx
+                if (next.kind == MediaKind.SERIES && next.episodeKey.isNotBlank()) {
+                    val seasonMatch = Regex("""S(\d+)E(\d+)""").find(next.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (seasonMatch != null) seriesSelectedSeason = seasonMatch
+                }
+                playEntry(next, fullScreen = true)
+            },
+            onBack = {
+                isFullScreenTv = false
+                when (currentPlaying.kind) {
+                    MediaKind.MOVIE -> {
+                        tvPlayer.pause()
+                        selectedSection = TvSection.MOVIES
+                    }
+                    MediaKind.SERIES -> {
+                        if (currentPlaying.episodeKey.isNotBlank()) {
+                            saveEpisodePlaybackCheckpoint(currentPlaying.episodeKey, tvPlayer.currentPosition, tvPlayer.duration)
+                        }
+                        tvPlayer.pause()
+                        selectedSection = TvSection.SERIES
+                    }
+                    MediaKind.DVR -> {
+                        tvPlayer.pause()
+                        selectedSection = TvSection.DVR
+                    }
+                    MediaKind.LIVE -> {
+                        selectedSection = TvSection.GUIDE
+                    }
+                }
+            }
+        )
+        return
+    }
+
+    val clockFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val nowHeaderTime = clockFmt.format(Date())
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(UnicornMidnightBg)
+            .padding(14.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(82.dp)
+                .fillMaxHeight()
+                .background(UnicornCardSurface, RoundedCornerShape(14.dp))
+                .border(1.dp, Color(0x4422D3EE), RoundedCornerShape(14.dp))
+                .padding(vertical = 10.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            BrandLogoBadge()
+            Text(
+                text = "UNICORN TV",
+                color = UnicornCyanAccent,
+                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+            TvSection.entries.forEach { section ->
+                val isSelected = selectedSection == section
+                var isFocused by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .onFocusChanged { isFocused = it.isFocused }
+                        .focusable()
+                        .background(
+                            when {
+                                isFocused -> Color(0xFF1D4ED8)
+                                isSelected -> Color(0xFF7E22CE)
+                                else -> Color(0xFF18153B)
+                            },
+                            RoundedCornerShape(11.dp)
+                        )
+                        .border(
+                            width = if (isFocused) 3.dp else if (isSelected) 2.dp else 1.dp,
+                            color = if (isFocused) UnicornCyanAccent else if (isSelected) UnicornMagentaAccent else Color(0xFF3B2F7A),
+                            shape = RoundedCornerShape(11.dp)
+                        )
+                        .clickable {
+                            selectedSection = section
+                            if (section == TvSection.GUIDE) {
+                                activeLiveChannel?.let { playEntry(it, fullScreen = false) }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = section.icon,
+                        contentDescription = section.title,
+                        tint = if (isFocused) UnicornGoldAccent else Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            val activeName = config.activePlaylist?.name ?: "No Playlist"
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Unicorn TV — ${selectedSection.title}",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        text = "Active: $activeName  •  Live: ${catalog.live.size}  •  Movies: ${catalog.movies.size}  •  Series: ${catalog.series.size}  •  EPG: ${catalog.epgTimeline.size}",
+                        color = Color(0xFF67E8F9),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xFF181B44), RoundedCornerShape(8.dp))
+                        .border(1.dp, Color(0x6622D3EE), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = nowHeaderTime,
+                        color = UnicornCyanAccent,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+
+            when (selectedSection) {
+                TvSection.SETUP -> SetupAndPlaylistsPane(
+                    config = config,
+                    catalog = catalog,
+                    isLoading = isLoadingCatalog,
+                    statusMessage = statusMessage,
+                    onSavePlaylist = { profile, makeActive ->
+                        val exists = config.playlists.any { it.id == profile.id }
+                        val updatedList = if (exists) {
+                            config.playlists.map { if (it.id == profile.id) profile else it }
+                        } else {
+                            config.playlists + profile
+                        }
+                        val targetActiveId = if (makeActive || config.activePlaylistId.isBlank()) profile.id else config.activePlaylistId
+                        val updatedCfg = config.copy(playlists = updatedList, activePlaylistId = targetActiveId)
+                        config = updatedCfg
+                        saveConfig(context, updatedCfg)
+                        if (targetActiveId == profile.id) {
+                            loadPlaylistNow(profile, updatedCfg)
+                        } else {
+                            statusMessage = "Saved playlist '${profile.name}'."
+                        }
+                    },
+                    onActivatePlaylist = { profile -> loadPlaylistNow(profile, config) },
+                    onDeletePlaylist = { profile ->
+                        val remaining = config.playlists.filterNot { it.id == profile.id }
+                        val nextActive = if (config.activePlaylistId == profile.id) {
+                            remaining.firstOrNull()?.id.orEmpty()
+                        } else {
+                            config.activePlaylistId
+                        }
+                        val updatedCfg = config.copy(playlists = remaining, activePlaylistId = nextActive)
+                        config = updatedCfg
+                        saveConfig(context, updatedCfg)
+                        statusMessage = "Removed playlist '${profile.name}'."
+                        updatedCfg.activePlaylist?.let { loadPlaylistNow(it, updatedCfg) }
+                    }
+                )
+                TvSection.GUIDE -> TiviMateStyleGuidePane(
+                    channels = catalog.live,
+                    epgTimeline = catalog.epgTimeline,
+                    watchingChannel = activeLiveChannel ?: watchingChannel,
+                    favoriteChannelIds = favoriteChannelIds,
+                    onToggleFavoriteChannel = { toggleFavoriteChannel(it) },
+                    selectedCategory = guideCategory,
+                    onSelectedCategoryChange = { guideCategory = it },
+                    player = tvPlayer,
+                    previewError = streamError,
+                    activeRecordingLabel = activeRecordingLabel,
+                    onStartRecord = { ch, progTitle -> startStreamRecording(ch.name, progTitle, ch.streamUrl) },
+                    onStopRecord = { stopStreamRecording() },
+                    onScheduleRecord = { ch, slot ->
+                        scheduledRecordings.add(
+                            ScheduledRecording(
+                                channelName = ch.name,
+                                programTitle = slot.title,
+                                streamUrl = ch.streamUrl,
+                                startMs = slot.startMs
+                            )
+                        )
+                        statusMessage = "Scheduled DVR: ${slot.title} on ${ch.name}"
+                    },
+                    onGoToSetup = { selectedSection = TvSection.SETUP },
+                    onTuneAndWatchFullScreen = { ch -> playEntry(ch, fullScreen = true) }
+                )
+                TvSection.FAVORITES -> {
+                    val favChannels = remember(catalog.live, favoriteChannelIds) {
+                        catalog.live.filter { favoriteChannelIds.contains(it.id) }
+                    }
+                    FavoritesChannelsPane(
+                        channels = favChannels,
+                        onToggleFavorite = { toggleFavoriteChannel(it) },
+                        onPlayChannel = { playEntry(it, fullScreen = true) },
+                        onGoToGuide = { selectedSection = TvSection.GUIDE }
+                    )
+                }
+                TvSection.MOVIES -> CategorizedBrowserPane(
+                    items = catalog.movies,
+                    imdbApiKey = config.imdbApiKey,
+                    isSeries = false,
+                    selectedCategory = movieCategory,
+                    onSelectedCategoryChange = { movieCategory = it },
+                    searchQuery = movieSearch,
+                    onSearchQueryChange = { movieSearch = it },
+                    selectedPreviewEntry = movieSelectedEntry,
+                    onSelectedPreviewEntryChange = { movieSelectedEntry = it },
+                    selectedSeason = 1,
+                    onSelectedSeasonChange = {},
+                    watchedEpisodeIds = emptySet(),
+                    episodeProgressMap = emptyMap(),
+                    customMediaLists = customMediaLists,
+                    onCreateCustomList = { createCustomList(it) },
+                    onToggleEntryInList = { listName, entry -> toggleEntryInCustomList(listName, entry) },
+                    onToggleEpisodeWatched = { _, _ -> },
+                    emptyText = "No VOD movies loaded yet. Check Setup or update your active playlist.",
+                    onGoToSetup = { selectedSection = TvSection.SETUP },
+                    onPlayEntry = { playEntry(it, fullScreen = true) },
+                    onPlayEpisodeWithQueue = { entry, _, _ -> playEntry(entry, fullScreen = true) }
+                )
+                TvSection.SERIES -> CategorizedBrowserPane(
+                    items = catalog.series,
+                    imdbApiKey = config.imdbApiKey,
+                    isSeries = true,
+                    selectedCategory = seriesCategory,
+                    onSelectedCategoryChange = { seriesCategory = it },
+                    searchQuery = seriesSearch,
+                    onSearchQueryChange = { seriesSearch = it },
+                    selectedPreviewEntry = seriesSelectedEntry,
+                    onSelectedPreviewEntryChange = { seriesSelectedEntry = it },
+                    selectedSeason = seriesSelectedSeason,
+                    onSelectedSeasonChange = { seriesSelectedSeason = it },
+                    watchedEpisodeIds = watchedEpisodeIds,
+                    episodeProgressMap = episodeProgressMap,
+                    customMediaLists = customMediaLists,
+                    onCreateCustomList = { createCustomList(it) },
+                    onToggleEntryInList = { listName, entry -> toggleEntryInCustomList(listName, entry) },
+                    onToggleEpisodeWatched = { epKey, force -> toggleEpisodeWatched(epKey, force) },
+                    emptyText = "No TV series loaded yet. Add a playlist in Setup.",
+                    onGoToSetup = { selectedSection = TvSection.SETUP },
+                    onPlayEntry = { playEntry(it, fullScreen = true) },
+                    onPlayEpisodeWithQueue = { entry, queue, idx ->
+                        bingeQueue = queue
+                        bingeIndex = idx
+                        playEntry(entry, fullScreen = true)
+                    }
+                )
+                TvSection.DVR -> DvrManagerPane(
+                    channels = catalog.live,
+                    activeRecordingLabel = activeRecordingLabel,
+                    scheduledRecordings = scheduledRecordings,
+                    recordings = recordings,
+                    onStartRecordChannel = { ch -> startStreamRecording(ch.name, "Manual DVR Capture", ch.streamUrl) },
+                    onStopRecording = { stopStreamRecording() },
+                    onPlayRecording = { rec ->
+                        playEntry(
+                            MediaEntry(
+                                id = rec.filePath,
+                                name = "${rec.title} (${rec.channelName})",
+                                category = "DVR Recording",
+                                streamUrl = Uri.fromFile(File(rec.filePath)).toString(),
+                                kind = MediaKind.DVR
+                            ),
+                            fullScreen = true
+                        )
+                    },
+                    onDeleteRecording = { rec ->
+                        runCatching { File(rec.filePath).delete() }
+                        recordings = listSavedRecordings(context)
+                    }
+                )
+                TvSection.MULTIVIEW -> CustomizableMultiViewPane(
+                    channels = catalog.live,
+                    maxHeightPx = config.maxHeightPx,
+                    onGoToSetup = { selectedSection = TvSection.SETUP }
+                )
+                TvSection.SPEED_OPTIMIZER -> SpeedOptimizerPane(
+                    bufferSeconds = config.bufferSeconds,
+                    maxResolutionLabel = config.maxResolutionLabel,
+                    lowLatencyMode = config.lowLatencyMode,
+                    onApplySettings = { bufferSec, resLabel, lowLat ->
+                        val heightPx = when (resLabel) {
+                            "720p" -> 720
+                            "4K" -> 2160
+                            else -> 1080
+                        }
+                        val updated = config.copy(
+                            bufferSeconds = bufferSec,
+                            maxResolutionLabel = resLabel,
+                            lowLatencyMode = lowLat,
+                            maxHeightPx = heightPx
+                        )
+                        config = updated
+                        saveConfig(context, updated)
+                        statusMessage = "Applied ${bufferSec}s buffer & $resLabel cap."
+                    }
+                )
+                TvSection.SETTINGS -> SettingsPane(
+                    config = config,
+                    onUpdate = { updated ->
+                        config = updated
+                        saveConfig(context, updated)
+                        statusMessage = "Settings updated."
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesChannelsPane(
+    channels: List<MediaEntry>,
+    onToggleFavorite: (String) -> Unit,
+    onPlayChannel: (MediaEntry) -> Unit,
+    onGoToGuide: () -> Unit
+) {
+    val logoCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Favorite Channels (${channels.size})",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium
+            )
+            Button(
+                onClick = onGoToGuide,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8))
+            ) {
+                Text("Browse TV Guide to Add ★")
+            }
+        }
+
+        if (channels.isEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No favorite channels saved yet. Open the TV Guide and tap ★ Fav on any channel for quick access here.",
+                    color = Color(0xFFCBD5E1),
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                items(channels, key = { it.id + it.name }) { ch ->
+                    var focused by remember { mutableStateOf(false) }
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (focused) Color(0xFF1E296B) else UnicornCardSurface
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focused = it.isFocused }
+                            .focusable()
+                            .border(
+                                width = if (focused) 3.dp else 1.dp,
+                                color = if (focused) UnicornCyanAccent else Color(0xFF3B2F7A),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onPlayChannel(ch) }
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            ) {
+                                ChannelLogoThumbnail(ch.logoUrl, ch.name, logoCache)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (focused) "▶ ★ ${ch.name}" else "★ ${ch.name}",
+                                        color = if (focused) UnicornGoldAccent else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = ch.category,
+                                        color = Color(0xFF67E8F9),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onPlayChannel(ch) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
+                                ) {
+                                    Text("▶ Watch")
+                                }
+                                Button(
+                                    onClick = { onToggleFavorite(ch.id) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))
+                                ) {
+                                    Text("★ Remove")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenCleanTvOverlay(
+    player: ExoPlayer,
+    nextEpisode: MediaEntry?,
+    autoPlayNextEnabled: Boolean,
+    episodeEndedTrigger: Int,
+    onWatchNext: (MediaEntry) -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler { onBack() }
+
+    var isNearEnd by remember(nextEpisode?.id, episodeEndedTrigger) { mutableStateOf(false) }
+    var autoCountdownSec by remember(nextEpisode?.id, episodeEndedTrigger) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(player, nextEpisode?.id, episodeEndedTrigger) {
+        if (nextEpisode == null) {
+            isNearEnd = false
+            return@LaunchedEffect
+        }
+        if (episodeEndedTrigger > 0) {
+            isNearEnd = true
+            return@LaunchedEffect
+        }
+        while (true) {
+            val dur = player.duration
+            val pos = player.currentPosition
+            val inOutroWindow = dur != C.TIME_UNSET && dur > 30_000L && (dur - pos) <= 30_000L
+            isNearEnd = inOutroWindow
+            delay(500L)
+        }
+    }
+
+    LaunchedEffect(episodeEndedTrigger, nextEpisode?.id, autoPlayNextEnabled) {
+        if (episodeEndedTrigger > 0 && nextEpisode != null && autoPlayNextEnabled) {
+            isNearEnd = true
+            for (sec in 5 downTo 1) {
+                autoCountdownSec = sec
+                delay(1000L)
+            }
+            autoCountdownSec = null
+            onWatchNext(nextEpisode)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    this.player = player
+                    useController = true
+                    setShowRewindButton(true)
+                    setShowFastForwardButton(true)
+                    setShowPreviousButton(false)
+                    setShowNextButton(false)
+                }
+            },
+            update = { view -> view.player = player },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (nextEpisode != null && isNearEnd) {
+            val countdown = autoCountdownSec
+            if (countdown != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 76.dp)
+                        .border(2.dp, UnicornCyanAccent, RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Up Next in ${countdown}s...",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Button(
+                            onClick = {
+                                autoCountdownSec = null
+                                onWatchNext(nextEpisode)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
+                        ) {
+                            Text("Play Now")
+                        }
+                        Button(
+                            onClick = { autoCountdownSec = null },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF312E81))
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            } else {
+                var nextFocused by remember { mutableStateOf(false) }
+                Button(
+                    onClick = { onWatchNext(nextEpisode) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (nextFocused) Color(0xFF7E22CE) else UnicornElevatedSurface
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 76.dp)
+                        .onFocusChanged { nextFocused = it.isFocused }
+                        .border(
+                            width = if (nextFocused) 3.dp else 2.dp,
+                            color = if (nextFocused) UnicornCyanAccent else UnicornMagentaAccent,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                ) {
+                    Text(
+                        text = "Next Episode →",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelLogoThumbnail(logoUrl: String, channelName: String, logoCache: MutableMap<String, ImageBitmap?>) {
+    val cleanUrl = logoUrl.trim()
+    LaunchedEffect(cleanUrl) {
+        if (cleanUrl.isNotEmpty() && !logoCache.containsKey(cleanUrl)) {
+            logoCache[cleanUrl] = fetchImageBitmap(cleanUrl)
+        }
+    }
+
+    val bmp = logoCache[cleanUrl]
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF0B0D26))
+            .border(1.dp, Color(0x6622D3EE), RoundedCornerShape(6.dp))
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = channelName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(2.dp)
+            )
+        } else {
+            val initials = channelName
+                .replace(Regex("""^[A-Z]{2,4}\|\s*"""), "")
+                .take(3)
+                .uppercase()
+            Text(
+                text = initials,
+                color = UnicornCyanAccent,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun TiviMateStyleGuidePane(
+    channels: List<MediaEntry>,
+    epgTimeline: Map<String, List<EpgSlot>>,
+    watchingChannel: MediaEntry?,
+    favoriteChannelIds: Set<String>,
+    onToggleFavoriteChannel: (String) -> Unit,
+    selectedCategory: String,
+    onSelectedCategoryChange: (String) -> Unit,
+    player: ExoPlayer,
+    previewError: String?,
+    activeRecordingLabel: String?,
+    onStartRecord: (MediaEntry, String) -> Unit,
+    onStopRecord: () -> Unit,
+    onScheduleRecord: (MediaEntry, EpgSlot) -> Unit,
+    onGoToSetup: () -> Unit,
+    onTuneAndWatchFullScreen: (MediaEntry) -> Unit
+) {
+    if (channels.isEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("No live channels loaded yet. Add or sync a playlist in Setup.", color = UnicornGoldAccent)
+            Button(onClick = onGoToSetup) {
+                Text("Go to IPTV & EPG Setup")
+            }
+        }
+        return
+    }
+
+    var searchQuery by remember { mutableStateOf("") }
+    val categories = remember(channels) {
+        listOf("All (${channels.size})", "★ Favorites") + channels.map { it.category }.distinct()
+    }
+    val effectiveCategory = remember(categories, selectedCategory) {
+        if (selectedCategory == "All" || !categories.contains(selectedCategory)) categories.first()
+        else selectedCategory
+    }
+    val logoCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+
+    val nowMs = System.currentTimeMillis()
+    val dayOptions = remember(nowMs) {
+        val dayFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+        (0..6).map { dayOffset ->
+            val startOfDay = Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                add(Calendar.DAY_OF_YEAR, dayOffset)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val endOfDay = startOfDay + 24L * 3600_000L
+            val label = if (dayOffset == 0) "Today (${dayFmt.format(Date(startOfDay))})" else dayFmt.format(Date(startOfDay))
+            Triple(dayOffset, label, startOfDay to endOfDay)
+        }
+    }
+    var selectedDayOffset by remember { mutableIntStateOf(0) }
+    var hourShift by remember { mutableIntStateOf(0) }
+
+    val time24Fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val current24Time = time24Fmt.format(Date(nowMs))
+
+    val anchorChannel = watchingChannel ?: channels.first()
+    var browsedChannel by remember(anchorChannel.id) { mutableStateOf(anchorChannel) }
+    var isPaused by remember { mutableStateOf(!player.playWhenReady) }
+
+    val windowStartMs = remember(nowMs, selectedDayOffset, hourShift) {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            if (selectedDayOffset > 0) {
+                add(Calendar.DAY_OF_YEAR, selectedDayOffset)
+                set(Calendar.HOUR_OF_DAY, 8)
+            }
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.HOUR_OF_DAY, hourShift)
+        }
+        cal.timeInMillis
+    }
+    val col1Ms = windowStartMs
+    val col2Ms = windowStartMs + 1L * 3600_000L
+    val col3Ms = windowStartMs + 2L * 3600_000L
+    val col4Ms = windowStartMs + 3L * 3600_000L
+
+    LaunchedEffect(player) {
+        while (true) {
+            isPaused = !player.playWhenReady || (player.playbackState == Player.STATE_READY && !player.isPlaying)
+            delay(500L)
+        }
+    }
+
+    val filtered = remember(channels, effectiveCategory, searchQuery, epgTimeline, favoriteChannelIds) {
+        val byCat = when {
+            effectiveCategory.startsWith("All (") -> channels
+            effectiveCategory == "★ Favorites" -> channels.filter { favoriteChannelIds.contains(it.id) }
+            else -> channels.filter { it.category == effectiveCategory }
+        }
+
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            byCat
+        } else {
+            byCat.filter { entry ->
+                val slots = epgTimeline[entry.epgId].orEmpty()
+                entry.name.lowercase().contains(q) ||
+                    entry.category.lowercase().contains(q) ||
+                    slots.any { it.title.lowercase().contains(q) }
+            }
+        }
+    }
+
+    val visibleChannels = remember(filtered, anchorChannel.id) {
+        val anchorIdx = filtered.indexOfFirst { it.id == anchorChannel.id }
+        if (anchorIdx <= 400) {
+            filtered.take(500)
+        } else {
+            val start = (anchorIdx - 25).coerceAtLeast(0)
+            filtered.subList(start, (start + 500).coerceAtMost(filtered.size))
+        }
+    }
+
+    val channelListState = rememberLazyListState()
+    var lastScrolledAnchorId by remember { mutableStateOf("") }
+
+    LaunchedEffect(anchorChannel.id, effectiveCategory, visibleChannels) {
+        val key = "${effectiveCategory}_${anchorChannel.id}"
+        if (key != lastScrolledAnchorId) {
+            val targetIdx = visibleChannels.indexOfFirst { it.id == anchorChannel.id }
+            if (targetIdx >= 0) {
+                channelListState.scrollToItem(targetIdx)
+            }
+            lastScrolledAnchorId = key
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(168.dp)
+                .background(UnicornCardSurface, RoundedCornerShape(12.dp))
