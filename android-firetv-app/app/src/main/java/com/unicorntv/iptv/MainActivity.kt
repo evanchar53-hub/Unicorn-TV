@@ -2090,3 +2090,2193 @@ private fun TiviMateStyleGuidePane(
                 .fillMaxWidth()
                 .height(168.dp)
                 .background(UnicornCardSurface, RoundedCornerShape(12.dp))
+                .border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
+                .padding(8.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .width(268.dp)
+                    .fillMaxHeight()
+                    .background(Color.Black, RoundedCornerShape(10.dp))
+                    .border(2.dp, UnicornCyanAccent, RoundedCornerShape(10.dp))
+                    .clickable { onTuneAndWatchFullScreen(anchorChannel) }
+            ) {
+                if (previewError == null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                this.player = player
+                                useController = false
+                            }
+                        },
+                        update = { view -> view.player = player },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                } else {
+                    Text(
+                        text = previewError,
+                        color = Color(0xFFCBD5E1),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(Color(0xCC0A061A), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("LIVE PREVIEW", color = UnicornCyanAccent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Column(
+                verticalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                val browsedSlots = epgTimeline[browsedChannel.epgId].orEmpty()
+                val activeSlot = browsedSlots.firstOrNull { col1Ms in it.startMs..it.stopMs || it.startMs >= col1Ms }
+                    ?: browsedSlots.firstOrNull()
+                val isBrowsedFav = favoriteChannelIds.contains(browsedChannel.id)
+
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (activeSlot != null) {
+                                "${activeSlot.title}  (${time24Fmt.format(Date(activeSlot.startMs))}–${time24Fmt.format(Date(activeSlot.stopMs))})"
+                            } else {
+                                browsedChannel.name
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "24h: $current24Time",
+                            color = UnicornCyanAccent,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                        Button(
+                            onClick = { onToggleFavoriteChannel(browsedChannel.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isBrowsedFav) Color(0xFFCA8A04) else Color(0xFF1E296B)
+                            ),
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(if (isBrowsedFav) "★ Fav" else "☆ Fav")
+                        }
+                        Button(
+                            onClick = { onTuneAndWatchFullScreen(browsedChannel) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
+                        ) {
+                            Text(if (browsedChannel.id == anchorChannel.id) "Full Screen" else "Watch Selected")
+                        }
+                    }
+
+                    Text(
+                        text = activeSlot?.desc?.ifBlank { null }
+                            ?: "Watching: ${anchorChannel.name}  •  Selected: ${browsedChannel.name} (${browsedChannel.category})",
+                        color = Color(0xFF4ADE80),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val target = (player.currentPosition - 15_000L).coerceAtLeast(0L)
+                                player.seekTo(target)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
+                        ) {
+                            Text("⏪ -15s")
+                        }
+                        Button(
+                            onClick = {
+                                if (player.isPlaying) {
+                                    player.pause()
+                                    isPaused = true
+                                } else {
+                                    player.play()
+                                    isPaused = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
+                        ) {
+                            Text(if (isPaused) "▶ Play" else "⏸ Pause")
+                        }
+                        Button(
+                            onClick = {
+                                if (player.duration != C.TIME_UNSET && player.duration > 0L) {
+                                    player.seekTo(player.duration)
+                                } else {
+                                    player.seekToDefaultPosition()
+                                }
+                                player.play()
+                                isPaused = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D))
+                        ) {
+                            Text("● Live TV")
+                        }
+                        if (activeRecordingLabel != null) {
+                            Button(
+                                onClick = onStopRecord,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C))
+                            ) {
+                                Text("⏹ Stop DVR")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    onStartRecord(browsedChannel, activeSlot?.title ?: "Live Capture")
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF991B1B))
+                            ) {
+                                Text("⏺ DVR")
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TvInputField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = "Search Guide (Watching channel stays playing)",
+                        imeAction = ImeAction.Search,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (searchQuery.isNotEmpty()) {
+                        Button(onClick = { searchQuery = "" }) {
+                            Text("Clear")
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                items(dayOptions) { (offset, label, _) ->
+                    val selected = selectedDayOffset == offset
+                    Button(
+                        onClick = {
+                            selectedDayOffset = offset
+                            hourShift = 0
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (selected) Color(0xFF7E22CE) else Color(0xFF1E296B)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            Button(
+                onClick = { hourShift -= 2 },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("⏪ -2h", style = MaterialTheme.typography.labelSmall)
+            }
+            Button(
+                onClick = {
+                    selectedDayOffset = 0
+                    hourShift = 0
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("Now", style = MaterialTheme.typography.labelSmall)
+            }
+            Button(
+                onClick = { hourShift += 2 },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("+2h ⏩", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .width(200.dp)
+                    .fillMaxHeight()
+            ) {
+                items(categories) { cat ->
+                    val active = cat == effectiveCategory
+                    var focused by remember { mutableStateOf(false) }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focused = it.isFocused }
+                            .focusable()
+                            .background(
+                                when {
+                                    focused -> Color(0xFF1D4ED8)
+                                    active -> Color(0xFF7E22CE)
+                                    else -> UnicornCardSurface
+                                },
+                                RoundedCornerShape(8.dp)
+                            )
+                            .border(
+                                width = if (focused) 3.dp else if (active) 2.dp else 1.dp,
+                                color = if (focused) UnicornCyanAccent else if (active) UnicornMagentaAccent else Color(0xFF2D2A6E),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onSelectedCategoryChange(cat) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = if (focused) "▶ $cat" else if (active) "• $cat" else cat,
+                            color = if (focused) UnicornGoldAccent else Color.White,
+                            fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF121538), RoundedCornerShape(6.dp))
+                        .border(1.dp, Color(0x3322D3EE), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Channel", color = UnicornCyanAccent, fontWeight = FontWeight.Bold, modifier = Modifier.width(220.dp))
+                    Text(time24Fmt.format(Date(col1Ms)), color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(time24Fmt.format(Date(col2Ms)), color = UnicornCyanAccent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(time24Fmt.format(Date(col3Ms)), color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(time24Fmt.format(Date(col4Ms)), color = Color(0xFFCBD5E1), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+
+                LazyColumn(
+                    state = channelListState,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(visibleChannels, key = { it.id + it.name }) { entry ->
+                        var focused by remember { mutableStateOf(false) }
+                        val isWatching = anchorChannel.id == entry.id
+                        val isBrowsed = browsedChannel.id == entry.id
+                        val isFav = favoriteChannelIds.contains(entry.id)
+                        val slots = epgTimeline[entry.epgId].orEmpty()
+
+                        fun slotAt(targetMs: Long): EpgSlot? =
+                            slots.firstOrNull { targetMs in it.startMs until it.stopMs }
+                                ?: slots.firstOrNull { it.startMs in targetMs until (targetMs + 3600_000L) }
+
+                        val s1 = slotAt(col1Ms)
+                        val s2 = slotAt(col2Ms)
+                        val s3 = slotAt(col3Ms)
+                        val s4 = slotAt(col4Ms)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    focused = state.isFocused
+                                    if (state.isFocused) {
+                                        browsedChannel = entry
+                                    }
+                                }
+                                .focusable()
+                                .background(
+                                    when {
+                                        focused -> Color(0xFF1E296B)
+                                        isWatching -> Color(0xFF281854)
+                                        else -> UnicornCardSurface
+                                    },
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .border(
+                                    width = if (focused) 3.dp else if (isWatching || isBrowsed) 2.dp else 1.dp,
+                                    color = if (focused) UnicornCyanAccent else if (isWatching) UnicornGoldAccent else Color(0xFF2D2A6E),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    browsedChannel = entry
+                                    onTuneAndWatchFullScreen(entry)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 7.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.width(220.dp).padding(end = 6.dp)
+                            ) {
+                                ChannelLogoThumbnail(entry.logoUrl, entry.name, logoCache)
+                                Text(
+                                    text = "${if (isWatching) "▶ " else ""}${if (isFav) "★ " else ""}${entry.name}",
+                                    color = if (focused || isWatching) UnicornGoldAccent else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            listOf(s1 to Color(0xFF4ADE80), s2 to UnicornCyanAccent, s3 to Color(0xFFE2E8F0), s4 to Color(0xFFCBD5E1)).forEach { (slot, tint) ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 3.dp)
+                                        .background(Color(0xFF0C0F29), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = slot?.title ?: "No information",
+                                        color = if (slot != null) tint else Color(0xFF64748B),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (s1 != null && (selectedDayOffset > 0 || hourShift > 0)) {
+                                Button(
+                                    onClick = { onScheduleRecord(entry, s1) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(start = 4.dp)
+                                ) {
+                                    Text("+DVR", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DvrManagerPane(
+    channels: List<MediaEntry>,
+    activeRecordingLabel: String?,
+    scheduledRecordings: List<ScheduledRecording>,
+    recordings: List<DvrRecordingItem>,
+    onStartRecordChannel: (MediaEntry) -> Unit,
+    onStopRecording: () -> Unit,
+    onPlayRecording: (DvrRecordingItem) -> Unit,
+    onDeleteRecording: (DvrRecordingItem) -> Unit
+) {
+    val timeFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(14.dp)
+            ) {
+                Text(
+                    text = "Live DVR Recorder",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (activeRecordingLabel != null) {
+                    Text(
+                        text = "● Recording in progress: $activeRecordingLabel",
+                        color = Color(0xFFF87171),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Button(
+                        onClick = onStopRecording,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C))
+                    ) {
+                        Text("Stop Recording")
+                    }
+                } else {
+                    val sampleChannels = channels.filter { !it.name.trim().startsWith("#") }.take(6)
+                    if (sampleChannels.isEmpty()) {
+                        Text("Load Live TV channels in Setup to record streams.", color = Color(0xFFCBD5E1))
+                    } else {
+                        Text("Quick Record a Live Channel:", color = UnicornCyanAccent, style = MaterialTheme.typography.bodySmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(sampleChannels) { ch ->
+                                Button(
+                                    onClick = { onStartRecordChannel(ch) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
+                                ) {
+                                    Text("⏺ ${ch.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (scheduledRecordings.isNotEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(14.dp)) {
+                    Text("Scheduled DVR (${scheduledRecordings.size})", color = UnicornCyanAccent, fontWeight = FontWeight.Bold)
+                    scheduledRecordings.forEach { sched ->
+                        Text(
+                            text = "${timeFmt.format(Date(sched.startMs))} • ${sched.channelName} — ${sched.programTitle}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Saved DVR Recordings (${recordings.size}):",
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        if (recordings.isEmpty()) {
+            Text("No DVR recordings saved yet.", color = Color(0xFFCBD5E1))
+        } else {
+            recordings.forEach { rec ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x3322D3EE), RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(rec.title, color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "${rec.channelName} • ${rec.sizeMb} MB • ${timeFmt.format(Date(rec.recordedAtMs))}",
+                                color = UnicornCyanAccent,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { onPlayRecording(rec) }) {
+                                Text("Play")
+                            }
+                            Button(
+                                onClick = { onDeleteRecording(rec) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))
+                            ) {
+                                Text("Delete")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomizableMultiViewPane(
+    channels: List<MediaEntry>,
+    maxHeightPx: Int,
+    onGoToSetup: () -> Unit
+) {
+    val context = LocalContext.current
+    if (channels.isEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Load channels in Setup before launching Multi-View.", color = UnicornGoldAccent)
+            Button(onClick = onGoToSetup) {
+                Text("Open Setup")
+            }
+        }
+        return
+    }
+
+    val playableDefaults = remember(channels) {
+        channels.filter { !it.name.trim().startsWith("#") }.ifEmpty { channels }
+    }
+
+    var screenCount by remember { mutableIntStateOf(4) }
+    val slotChannels = remember {
+        mutableStateListOf<MediaEntry?>().apply {
+            repeat(4) { idx -> add(playableDefaults.getOrNull(idx)) }
+        }
+    }
+    var activeAudioIndex by remember { mutableIntStateOf(0) }
+    var pickingSlotIndex by remember { mutableStateOf<Int?>(null) }
+    val tileErrors = remember { mutableStateMapOf<Int, String>() }
+
+    val targetSlot = pickingSlotIndex
+    if (targetSlot != null) {
+        var pickerQuery by remember { mutableStateOf("") }
+        val pickerList = remember(channels, pickerQuery) {
+            val q = pickerQuery.trim().lowercase()
+            if (q.isEmpty()) playableDefaults.take(300)
+            else channels.filter { it.name.lowercase().contains(q) || it.category.lowercase().contains(q) }.take(300)
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
+            modifier = Modifier.fillMaxSize().border(2.dp, UnicornCyanAccent, RoundedCornerShape(12.dp))
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().padding(14.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Pick Channel for Screen ${targetSlot + 1}",
+                        color = UnicornCyanAccent,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Button(onClick = { pickingSlotIndex = null }) {
+                        Text("Cancel")
+                    }
+                }
+                TvInputField(
+                    value = pickerQuery,
+                    onValueChange = { pickerQuery = it },
+                    label = "Filter channels by name or category",
+                    imeAction = ImeAction.Search,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                    items(pickerList) { entry ->
+                        var focused by remember { mutableStateOf(false) }
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (focused) Color(0xFF1E296B) else UnicornCardSurface
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { focused = it.isFocused }
+                                .focusable()
+                                .border(
+                                    width = if (focused) 3.dp else 1.dp,
+                                    color = if (focused) UnicornCyanAccent else Color(0xFF2D2A6E),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    tileErrors.remove(targetSlot)
+                                    slotChannels[targetSlot] = entry
+                                    pickingSlotIndex = null
+                                }
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = if (focused) "▶ ${entry.name}" else entry.name,
+                                    color = if (focused) UnicornGoldAccent else Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(entry.category, color = UnicornCyanAccent, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val activeUrls = List(4) { idx -> if (idx < screenCount) slotChannels[idx]?.streamUrl?.trim().orEmpty() else "" }
+    val players = remember(activeUrls, maxHeightPx) {
+        activeUrls.mapIndexed { idx, stream ->
+            if (stream.isEmpty()) {
+                null
+            } else {
+                try {
+                    ExoPlayer.Builder(context).build().apply {
+                        trackSelectionParameters = trackSelectionParameters
+                            .buildUpon()
+                            .setMaxVideoSize(1280, maxHeightPx)
+                            .build()
+                        volume = if (idx == activeAudioIndex) 1f else 0f
+                        playWhenReady = true
+                        addListener(object : Player.Listener {
+                            override fun onPlayerError(error: PlaybackException) {
+                                tileErrors[idx] = error.errorCodeName
+                            }
+                        })
+                        setMediaItem(MediaItem.fromUri(Uri.parse(stream)))
+                        prepare()
+                    }
+                } catch (e: Exception) {
+                    tileErrors[idx] = e.localizedMessage ?: "Player init failed"
+                    null
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeAudioIndex, players) {
+        players.forEachIndexed { idx, player ->
+            player?.volume = if (idx == activeAudioIndex) 1f else 0f
+        }
+    }
+
+    DisposableEffect(players) {
+        onDispose {
+            players.forEach { player ->
+                runCatching {
+                    player?.stop()
+                    player?.release()
+                }
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(UnicornCardSurface, RoundedCornerShape(10.dp))
+                .border(1.dp, Color(0x3322D3EE), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Text("Grid Size:", color = UnicornCyanAccent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+            listOf(2, 3, 4).forEach { count ->
+                val selected = screenCount == count
+                Button(
+                    onClick = {
+                        screenCount = count
+                        if (activeAudioIndex >= count) activeAudioIndex = 0
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (selected) Color(0xFF0891B2) else Color(0xFF1E296B)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("$count Screens", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Button(
+                onClick = { pickingSlotIndex = activeAudioIndex },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("Pick Channel", style = MaterialTheme.typography.labelSmall)
+            }
+            Button(
+                onClick = { activeAudioIndex = (activeAudioIndex + 1) % screenCount },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7E22CE)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("🔊 Audio: Screen ${activeAudioIndex + 1}", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        val rows: List<List<Int>> = when (screenCount) {
+            2 -> listOf(listOf(0, 1))
+            3 -> listOf(listOf(0, 1), listOf(2))
+            else -> listOf(listOf(0, 1), listOf(2, 3))
+        }
+
+        rows.forEach { rowIndices ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                rowIndices.forEach { idx ->
+                    val ch = slotChannels[idx]
+                    val player = players[idx]
+                    val err = tileErrors[idx]
+                    val isAudioTile = idx == activeAudioIndex
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(Color(0xFF070512), RoundedCornerShape(10.dp))
+                            .border(
+                                width = if (isAudioTile) 3.dp else 1.dp,
+                                color = if (isAudioTile) UnicornCyanAccent else Color(0xFF2D2A6E),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { activeAudioIndex = idx },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (player != null && err == null) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        this.player = player
+                                        useController = false
+                                    }
+                                },
+                                update = { view -> view.player = player },
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
+                            )
+                        } else {
+                            Text(
+                                text = ch?.name?.let { "$it — ${err ?: "Unavailable"}" } ?: "Screen ${idx + 1} Empty",
+                                color = Color(0xFFCBD5E1),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxWidth()
+                                .background(Color(0xB30A061A))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${if (isAudioTile) "🔊 " else ""}${ch?.name ?: "Screen ${idx + 1}"}",
+                                color = if (isAudioTile) UnicornCyanAccent else Color.White,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { pickingSlotIndex = idx },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Pick Channel", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategorizedBrowserPane(
+    items: List<MediaEntry>,
+    imdbApiKey: String,
+    isSeries: Boolean,
+    selectedCategory: String,
+    onSelectedCategoryChange: (String) -> Unit,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    selectedPreviewEntry: MediaEntry?,
+    onSelectedPreviewEntryChange: (MediaEntry?) -> Unit,
+    selectedSeason: Int,
+    onSelectedSeasonChange: (Int) -> Unit,
+    watchedEpisodeIds: Set<String>,
+    episodeProgressMap: Map<String, Float>,
+    customMediaLists: Map<String, Set<String>>,
+    onCreateCustomList: (String) -> Unit,
+    onToggleEntryInList: (String, MediaEntry) -> Unit,
+    onToggleEpisodeWatched: (String, Boolean?) -> Unit,
+    emptyText: String,
+    onGoToSetup: () -> Unit,
+    onPlayEntry: (MediaEntry) -> Unit,
+    onPlayEpisodeWithQueue: (MediaEntry, List<MediaEntry>, Int) -> Unit
+) {
+    if (items.isEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(emptyText, color = UnicornGoldAccent)
+            Button(onClick = onGoToSetup) {
+                Text("Go to IPTV & EPG Setup")
+            }
+        }
+        return
+    }
+
+    val listNames = remember(customMediaLists) {
+        listOf("Favorites") + customMediaLists.keys.filterNot { it == "Favorites" }.sorted()
+    }
+    val listCategoryLabels = remember(listNames) {
+        listNames.map { "List: $it" }
+    }
+
+    val categories = remember(items, listCategoryLabels) {
+        listOf("All (${items.size})") + listCategoryLabels + items.map { it.category }.distinct()
+    }
+    val effectiveCategory = remember(categories, selectedCategory) {
+        if (selectedCategory == "All" || !categories.contains(selectedCategory)) categories.first()
+        else selectedCategory
+    }
+
+    val filtered = remember(items, effectiveCategory, searchQuery, customMediaLists) {
+        val byCat = when {
+            effectiveCategory.startsWith("All (") -> items
+            effectiveCategory.startsWith("List: ") -> {
+                val targetListName = effectiveCategory.removePrefix("List: ")
+                val allowedKeys = customMediaLists[targetListName].orEmpty()
+                items.filter { allowedKeys.contains(mediaKeyFor(it)) }
+            }
+            else -> items.filter { it.category == effectiveCategory }
+        }
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) byCat else byCat.filter { it.name.lowercase().contains(q) }
+    }
+
+    var focusedEntry by remember(filtered) { mutableStateOf(selectedPreviewEntry ?: filtered.firstOrNull()) }
+    val imdbCache = remember { mutableStateMapOf<String, ImDbMetadata?>() }
+    val posterCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    var isLoadingImDb by remember { mutableStateOf(false) }
+
+    var showListPicker by remember { mutableStateOf(false) }
+    var newListNameDraft by remember { mutableStateOf("") }
+
+    var episodesList by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
+    var isLoadingEpisodes by remember { mutableStateOf(false) }
+
+    val activeDetailTarget = selectedPreviewEntry ?: focusedEntry
+
+    LaunchedEffect(activeDetailTarget?.id, imdbApiKey, isSeries) {
+        val active = activeDetailTarget ?: return@LaunchedEffect
+        val effectiveKey = imdbApiKey.trim().ifEmpty { DEFAULT_OMDB_API_KEY }
+        val cacheKey = "${if (isSeries) "series" else "movie"}_${active.name}"
+
+        if (!imdbCache.containsKey(cacheKey)) {
+            isLoadingImDb = true
+            val fetched = fetchImDbInfo(effectiveKey, active.name, active.logoUrl, isSeries)
+            imdbCache[cacheKey] = fetched
+            isLoadingImDb = false
+        } else {
+            isLoadingImDb = false
+        }
+
+        val bestPoster = imdbCache[cacheKey]?.posterUrl?.ifBlank { active.logoUrl } ?: active.logoUrl
+        if (bestPoster.isNotBlank() && !posterCache.containsKey(bestPoster)) {
+            posterCache[bestPoster] = fetchImageBitmap(bestPoster)
+        }
+    }
+
+    LaunchedEffect(selectedPreviewEntry?.id, isSeries) {
+        val seriesTarget = selectedPreviewEntry
+        if (isSeries && seriesTarget != null && seriesTarget.streamUrl.contains("get_series_info")) {
+            isLoadingEpisodes = true
+            val loadedEps = fetchSeriesEpisodes(seriesTarget.streamUrl)
+            episodesList = loadedEps
+            val availableSeasons = loadedEps.map { it.season }.distinct().sorted()
+            if (availableSeasons.isNotEmpty() && !availableSeasons.contains(selectedSeason)) {
+                onSelectedSeasonChange(availableSeasons.first())
+            }
+            isLoadingEpisodes = false
+        } else {
+            episodesList = emptyList()
+            isLoadingEpisodes = false
+        }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .width(210.dp)
+                .fillMaxHeight()
+        ) {
+            items(categories) { cat ->
+                val active = cat == effectiveCategory
+                var focused by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { focused = it.isFocused }
+                        .focusable()
+                        .background(
+                            when {
+                                focused -> Color(0xFF1D4ED8)
+                                active -> Color(0xFF7E22CE)
+                                else -> UnicornCardSurface
+                            },
+                            RoundedCornerShape(8.dp)
+                        )
+                        .border(
+                            width = if (focused) 3.dp else if (active) 2.dp else 1.dp,
+                            color = if (focused) UnicornCyanAccent else if (active) UnicornMagentaAccent else Color(0xFF2D2A6E),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable {
+                            onSelectedPreviewEntryChange(null)
+                            onSelectedCategoryChange(cat)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = if (focused) "▶ $cat" else cat,
+                        color = if (focused) UnicornGoldAccent else Color.White,
+                        fontWeight = if (active || focused) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            TvInputField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                label = "Search Titles",
+                imeAction = ImeAction.Search,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (filtered.isEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No titles in this view yet. Add items using the ★ Favorites or + Custom List buttons in the details panel.",
+                        color = Color(0xFFCBD5E1),
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(filtered.take(500), key = { it.id + it.name }) { entry ->
+                        var focused by remember { mutableStateOf(false) }
+                        val isClickedPreview = selectedPreviewEntry?.id == entry.id
+                        val isInAnyList = customMediaLists.values.any { it.contains(mediaKeyFor(entry)) }
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = when {
+                                    focused -> Color(0xFF1E296B)
+                                    isClickedPreview -> Color(0xFF281854)
+                                    else -> UnicornCardSurface
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    focused = state.isFocused
+                                    if (state.isFocused) {
+                                        focusedEntry = entry
+                                    }
+                                }
+                                .focusable()
+                                .border(
+                                    width = if (focused) 3.dp else if (isClickedPreview) 2.dp else 1.dp,
+                                    color = if (focused) UnicornCyanAccent else if (isClickedPreview) UnicornGoldAccent else Color(0xFF2D2A6E),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    focusedEntry = entry
+                                    onSelectedPreviewEntryChange(entry)
+                                }
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "${if (focused) "▶ " else ""}${if (isInAnyList) "★ " else ""}${entry.name}",
+                                    color = if (focused) UnicornGoldAccent else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = entry.category,
+                                    color = if (focused) Color.White else UnicornCyanAccent,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeDetailTarget != null) {
+            val cacheKey = "${if (isSeries) "series" else "movie"}_${activeDetailTarget.name}"
+            val meta = imdbCache[cacheKey]
+            val bestPosterUrl = meta?.posterUrl?.ifBlank { activeDetailTarget.logoUrl } ?: activeDetailTarget.logoUrl
+            val posterBitmap = posterCache[bestPosterUrl]
+            val isInFavorites = customMediaLists["Favorites"]?.contains(mediaKeyFor(activeDetailTarget)) == true
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .width(390.dp)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Text(
+                            text = if (selectedPreviewEntry != null) {
+                                if (isSeries) "Series Seasons & Episodes" else "Movie Preview & Info"
+                            } else {
+                                if (isSeries) "IMDb Series Details" else "IMDb Movie Details"
+                            },
+                            color = UnicornCyanAccent,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (posterBitmap != null) {
+                                Image(
+                                    bitmap = posterBitmap,
+                                    contentDescription = activeDetailTarget.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(98.dp)
+                                        .height(144.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(1.5.dp, UnicornCyanAccent, RoundedCornerShape(8.dp))
+                                )
+                            }
+
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (isLoadingImDb) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                Text(
+                                    text = if (meta != null) "${meta.title} (${meta.year})" else activeDetailTarget.name,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (meta != null && meta.rating.isNotBlank() && meta.rating != "N/A") {
+                                    Text(
+                                        text = "IMDb ★ ${meta.rating}/10",
+                                        color = UnicornGoldAccent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                val badgeLine = if (meta != null) {
+                                    listOf(meta.rated, meta.runtime).filter { it.isNotBlank() && it != "N/A" }.joinToString("  •  ")
+                                } else {
+                                    activeDetailTarget.category
+                                }
+                                if (badgeLine.isNotBlank()) {
+                                    Text(
+                                        text = badgeLine,
+                                        color = UnicornCyanAccent,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                if (meta != null && meta.genre.isNotBlank() && meta.genre != "N/A") {
+                                    Text(
+                                        text = meta.genre,
+                                        color = Color(0xFFE2E8F0),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+
+                        if (meta != null && meta.director.isNotBlank() && meta.director != "N/A") {
+                            Text(
+                                text = "Director: ${meta.director}",
+                                color = Color(0xFFCBD5E1),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (meta != null && meta.actors.isNotBlank() && meta.actors != "N/A") {
+                            Text(
+                                text = "Cast: ${meta.actors}",
+                                color = Color(0xFFE2E8F0),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        val displayPlot = meta?.plot?.takeIf { it.isNotBlank() && it != "N/A" }
+                            ?: activeDetailTarget.plot.ifBlank { "" }
+                        if (displayPlot.isNotBlank()) {
+                            Text(
+                                text = displayPlot,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { onToggleEntryInList("Favorites", activeDetailTarget) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isInFavorites) Color(0xFFCA8A04) else Color(0xFF1E296B)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (isInFavorites) "★ Favorites" else "☆ Favorite")
+                            }
+                            Button(
+                                onClick = { showListPicker = !showListPicker },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (showListPicker) "Close Lists" else "+ Custom List")
+                            }
+                        }
+
+                        if (showListPicker) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = UnicornElevatedSurface),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Assign to Lists:",
+                                        color = UnicornCyanAccent,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    listNames.forEach { lName ->
+                                        val member = customMediaLists[lName]?.contains(mediaKeyFor(activeDetailTarget)) == true
+                                        Button(
+                                            onClick = { onToggleEntryInList(lName, activeDetailTarget) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (member) Color(0xFF15803D) else Color(0xFF131434)
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "${if (member) "✓ " else "+ "}$lName",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        TvInputField(
+                                            value = newListNameDraft,
+                                            onValueChange = { newListNameDraft = it },
+                                            label = "New list name",
+                                            imeAction = ImeAction.Done,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val created = newListNameDraft.trim()
+                                                if (created.isNotBlank()) {
+                                                    onCreateCustomList(created)
+                                                    onToggleEntryInList(created, activeDetailTarget)
+                                                    newListNameDraft = ""
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Create", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!isSeries) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = { onPlayEntry(activeDetailTarget) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("▶ Play Movie")
+                                }
+                                if (selectedPreviewEntry != null) {
+                                    Button(
+                                        onClick = { onSelectedPreviewEntryChange(null) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B))
+                                    ) {
+                                        Text("Back")
+                                    }
+                                }
+                            }
+                        } else {
+                            if (selectedPreviewEntry == null) {
+                                Button(
+                                    onClick = { onSelectedPreviewEntryChange(activeDetailTarget) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Browse Seasons & Episodes")
+                                }
+                            } else {
+                                if (isLoadingEpisodes) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text("Loading seasons & episodes...", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                } else if (episodesList.isEmpty()) {
+                                    Text("No episodes found for this series.", color = UnicornGoldAccent, style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    val seasons = episodesList.map { it.season }.distinct().sorted()
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(seasons) { sNum ->
+                                            val activeSeason = selectedSeason == sNum
+                                            var seasonFocused by remember { mutableStateOf(false) }
+                                            Button(
+                                                onClick = { onSelectedSeasonChange(sNum) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = when {
+                                                        seasonFocused -> Color(0xFF1D4ED8)
+                                                        activeSeason -> Color(0xFF7E22CE)
+                                                        else -> Color(0xFF1E296B)
+                                                    }
+                                                ),
+                                                modifier = Modifier
+                                                    .onFocusChanged { seasonFocused = it.isFocused }
+                                                    .border(
+                                                        width = if (seasonFocused) 3.dp else 0.dp,
+                                                        color = UnicornCyanAccent,
+                                                        shape = RoundedCornerShape(20.dp)
+                                                    ),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Season $sNum", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+
+                                    val fullQueue = remember(episodesList, activeDetailTarget) {
+                                        episodesList.map { ep ->
+                                            val epKey = "${activeDetailTarget.id}_S${ep.season}E${ep.episodeNum}_${ep.id}"
+                                            activeDetailTarget.copy(
+                                                id = "${activeDetailTarget.id}_${ep.id}",
+                                                name = "${activeDetailTarget.name} - S${"%02d".format(ep.season)}E${"%02d".format(ep.episodeNum)} ${ep.title}",
+                                                streamUrl = ep.streamUrl,
+                                                kind = MediaKind.SERIES,
+                                                seriesBaseName = activeDetailTarget.name,
+                                                episodeKey = epKey
+                                            )
+                                        }
+                                    }
+
+                                    val seasonEpisodes = episodesList.filter { it.season == selectedSeason }
+                                    seasonEpisodes.forEach { ep ->
+                                        val episodeKey = "${activeDetailTarget.id}_S${ep.season}E${ep.episodeNum}_${ep.id}"
+                                        val isWatched = watchedEpisodeIds.contains(episodeKey)
+                                        val progress = (episodeProgressMap[episodeKey] ?: if (isWatched) 1f else 0f).coerceIn(0f, 1f)
+                                        val progressPct = (progress * 100).toInt()
+                                        var epFocused by remember { mutableStateOf(false) }
+                                        val queueIdx = fullQueue.indexOfFirst { it.episodeKey == episodeKey }.coerceAtLeast(0)
+
+                                        Card(
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = when {
+                                                    epFocused -> Color(0xFF1E296B)
+                                                    isWatched -> Color(0xFF132247)
+                                                    else -> UnicornCardSurface
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onFocusChanged { epFocused = it.isFocused }
+                                                .border(
+                                                    width = if (epFocused) 3.dp else 1.dp,
+                                                    color = if (epFocused) UnicornCyanAccent else if (isWatched) Color(0xFF4ADE80) else Color(0xFF2D2A6E),
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth().padding(10.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 6.dp)
+                                                        .clickable {
+                                                            onPlayEpisodeWithQueue(fullQueue[queueIdx], fullQueue, queueIdx)
+                                                        }
+                                                ) {
+                                                    Text(
+                                                        text = "${if (epFocused) "▶ " else ""}${if (isWatched) "✓ " else ""}E${"%02d".format(ep.episodeNum)} • ${ep.title}",
+                                                        color = if (epFocused) UnicornGoldAccent else if (isWatched) Color(0xFF4ADE80) else Color.White,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (ep.plot.isNotBlank()) {
+                                                        Text(
+                                                            text = ep.plot,
+                                                            color = Color(0xFFCBD5E1),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (progress > 0f) {
+                                                        Spacer(modifier = Modifier.height(6.dp))
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .height(6.dp)
+                                                                    .clip(RoundedCornerShape(3.dp))
+                                                                    .background(Color(0xFF0A061A))
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth(progress)
+                                                                        .fillMaxHeight()
+                                                                        .background(
+                                                                            if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else UnicornCyanAccent
+                                                                        )
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = "$progressPct%",
+                                                                color = if (isWatched || progress >= 0.92f) Color(0xFF4ADE80) else UnicornCyanAccent,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Button(
+                                                        onClick = { onToggleEpisodeWatched(episodeKey, null) },
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = if (isWatched) Color(0xFF15803D) else Color(0xFF1E296B)
+                                                        ),
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(if (isWatched) "✓" else "○", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                    Button(
+                                                        onClick = {
+                                                            onPlayEpisodeWithQueue(fullQueue[queueIdx], fullQueue, queueIdx)
+                                                        },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(if (progress in 0.01f..0.91f) "↻" else "▶", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Button(
+                                    onClick = { onSelectedPreviewEntryChange(null) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E296B)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Back to Series List")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrandLogoBadge() {
+    val context = LocalContext.current
+    val logoResId = remember {
+        context.resources.getIdentifier("tv_banner", "drawable", context.packageName)
+            .takeIf { it != 0 }
+            ?: context.resources.getIdentifier("ic_launcher", "drawable", context.packageName)
+    }
+
+    if (logoResId != 0) {
+        Image(
+            painter = painterResource(id = logoResId),
+            contentDescription = "Unicorn TV Logo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .border(2.dp, UnicornCyanAccent, CircleShape)
+        )
+    }
+}
+
+@Composable
+private fun IntroVideoOverlay(onFinish: () -> Unit) {
+    val context = LocalContext.current
+    val rawResId = remember {
+        context.resources.getIdentifier("unicorn_intro", "raw", context.packageName)
+    }
+
+    val player = remember(rawResId) {
+        if (rawResId == 0) {
+            null
+        } else {
+            runCatching {
+                ExoPlayer.Builder(context).build().apply {
+                    playWhenReady = true
+                    addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_ENDED) onFinish()
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            onFinish()
+                        }
+                    })
+                    val uri = Uri.parse("android.resource://${context.packageName}/$rawResId")
+                    setMediaItem(MediaItem.fromUri(uri))
+                    prepare()
+                }
+            }.getOrNull()
+        }
+    }
+
+    LaunchedEffect(player) {
+        if (player == null) onFinish()
+    }
+
+    DisposableEffect(player) {
+        onDispose {
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        if (player != null) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = false
+                    }
+                },
+                update = { view -> view.player = player },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Button(
+            onClick = onFinish,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(24.dp)
+        ) {
+            Text("Skip Intro")
+        }
+    }
+}
+
+@Composable
+private fun TvInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    isPassword: Boolean = false,
+    imeAction: ImeAction = ImeAction.Next,
+    modifier: Modifier = Modifier
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var focused by remember { mutableStateOf(false) }
+
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(imeAction = imeAction),
+        keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White,
+            focusedLabelColor = UnicornCyanAccent,
+            unfocusedLabelColor = Color(0xFFCBD5E1),
+            focusedContainerColor = Color(0xFF14183D),
+            unfocusedContainerColor = Color(0xFF0E112B)
+        ),
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                val isSelectKey =
+                    event.key == Key.DirectionCenter ||
+                        event.key == Key.Enter ||
+                        event.key == Key.NumPadEnter
+                if (isSelectKey && event.type == KeyEventType.KeyDown) {
+                    focusRequester.requestFocus()
+                } else if (isSelectKey && event.type == KeyEventType.KeyUp) {
+                    keyboardController?.show()
+                }
+                false
+            }
+            .border(
+                width = if (focused) 2.dp else 1.dp,
+                color = if (focused) UnicornCyanAccent else Color(0xFF2D2A6E),
+                shape = RoundedCornerShape(4.dp)
+            )
+    )
+}
+
+@Composable
+private fun SetupAndPlaylistsPane(
+    config: IptvConfig,
+    catalog: LoadedCatalog,
+    isLoading: Boolean,
+    statusMessage: String,
+    onSavePlaylist: (PlaylistProfile, makeActive: Boolean) -> Unit,
+    onActivatePlaylist: (PlaylistProfile) -> Unit,
+    onDeletePlaylist: (PlaylistProfile) -> Unit
+) {
+    val initialProfile = config.activePlaylist ?: PlaylistProfile(name = "Unicorn TV Main")
+    var editingId by remember { mutableStateOf(initialProfile.id) }
+    var playlistName by remember { mutableStateOf(initialProfile.name) }
+    var m3uUrl by remember { mutableStateOf(initialProfile.m3uUrl) }
+    var xtreamHost by remember { mutableStateOf(initialProfile.xtreamHost) }
+    var xtreamUser by remember { mutableStateOf(initialProfile.xtreamUser) }
+    var xtreamPass by remember { mutableStateOf(initialProfile.xtreamPass) }
+    var epgUrl by remember { mutableStateOf(initialProfile.epgUrl) }
+    var updateOnStartup by remember { mutableStateOf(initialProfile.updateOnStartup) }
+    var autoDailyUpdate by remember { mutableStateOf(initialProfile.autoDailyUpdate) }
+    var dailyUpdateHour by remember { mutableIntStateOf(initialProfile.dailyUpdateHour) }
+
+    fun loadIntoEditor(p: PlaylistProfile) {
+        editingId = p.id
+        playlistName = p.name
+        m3uUrl = p.m3uUrl
+        xtreamHost = p.xtreamHost
+        xtreamUser = p.xtreamUser
+        xtreamPass = p.xtreamPass
+        epgUrl = p.epgUrl
+        updateOnStartup = p.updateOnStartup
+        autoDailyUpdate = p.autoDailyUpdate
+        dailyUpdateHour = p.dailyUpdateHour
+    }
+
+    val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+            modifier = Modifier
+                .width(275.dp)
+                .fillMaxHeight()
+                .border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Saved Playlists (${config.playlists.size})",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Button(
+                        onClick = {
+                            loadIntoEditor(
+                                PlaylistProfile(
+                                    name = "Playlist ${config.playlists.size + 1}",
+                                    updateOnStartup = true,
+                                    autoDailyUpdate = true,
+                                    dailyUpdateHour = 4
+                                )
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("+ New")
+                    }
+                }
+
+                if (config.playlists.isEmpty()) {
+                    Text(
+                        text = "No saved playlists yet. Fill out the form on the right and click Save & Load.",
+                        color = Color(0xFFCBD5E1),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(config.playlists) { item ->
+                            val isActive = item.id == config.activePlaylistId
+                            val isEditing = item.id == editingId
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isActive) Color(0xFF1E296B) else UnicornElevatedSurface
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = if (isEditing || isActive) 2.dp else 1.dp,
+                                        color = if (isActive) Color(0xFF4ADE80) else if (isEditing) UnicornCyanAccent else Color(0xFF2D2A6E),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = "${if (isActive) "✓ " else ""}${item.name}",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val schedText = buildString {
+                                        if (item.updateOnStartup) append("Startup")
+                                        if (item.autoDailyUpdate) {
+                                            if (isNotEmpty()) append(" + ")
+                                            append("Daily ${"%02d:00".format(item.dailyUpdateHour)}")
+                                        }
+                                        if (isEmpty()) append("Manual update")
+                                    }
+                                    Text(
+                                        text = "Auto: $schedText",
+                                        color = UnicornCyanAccent,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        text = if (item.lastUpdatedMs > 0L) {
+                                            "Updated: ${dateFmt.format(Date(item.lastUpdatedMs))}"
+                                        } else {
+                                            "Not synced yet"
+                                        },
+                                        color = Color(0xFFCBD5E1),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(
+                                            enabled = !isLoading,
+                                            onClick = {
+                                                loadIntoEditor(item)
+                                                onActivatePlaylist(item)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(if (isActive) "Sync" else "Use", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Button(
+                                            onClick = { loadIntoEditor(item) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Button(
+                                            onClick = { onDeletePlaylist(item) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D)),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Del", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+        ) {
+            TvInputField(
+                value = playlistName,
+                onValueChange = { playlistName = it },
+                label = "Playlist Name (e.g., Main IPTV, Sports Backup)",
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            TvInputField(
+                value = m3uUrl,
+                onValueChange = { m3uUrl = it },
+                label = "M3U / M3U8 Playlist URL (Leave blank if using Xtream below)",
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                TvInputField(
+                    value = xtreamHost,
+                    onValueChange = { xtreamHost = it },
+                    label = "Xtream Server URL",
+                    modifier = Modifier.weight(1f)
+                )
+                TvInputField(
+                    value = xtreamUser,
+                    onValueChange = { xtreamUser = it },
+                    label = "Username",
+                    modifier = Modifier.weight(1f)
+                )
+                TvInputField(
+                    value = xtreamPass,
+                    onValueChange = { xtreamPass = it },
+                    label = "Password",
+                    isPassword = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            TvInputField(
+                value = epgUrl,
+                onValueChange = { epgUrl = it },
+                label = "EPG (XMLTV) URL",
+                imeAction = ImeAction.Done,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+                modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x3322D3EE), RoundedCornerShape(12.dp))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Text(
+                        text = "Automatic Playlist & EPG Update Schedule",
+                        color = UnicornCyanAccent,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Update automatically on each app startup", color = Color.White)
+                        Switch(
+                            checked = updateOnStartup,
+                            onCheckedChange = { updateOnStartup = it }
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Update automatically once every day", color = Color.White)
+                        Switch(
+                            checked = autoDailyUpdate,
+                            onCheckedChange = { autoDailyUpdate = it }
+                        )
+                    }
+
+                    if (autoDailyUpdate) {
+                        Text(
+                            text = "Select Daily Update Time: ${"%02d:00".format(dailyUpdateHour)}",
+                            color = UnicornCyanAccent,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items((0..23).toList()) { hour ->
+                                val selected = dailyUpdateHour == hour
+                                Button(
+                                    onClick = { dailyUpdateHour = hour },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (selected) Color(0xFF7E22CE) else Color(0xFF1E296B)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("${"%02d:00".format(hour)}", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    enabled = !isLoading,
+                    onClick = {
+                        val existing = config.playlists.firstOrNull { it.id == editingId }
+                        val profile = PlaylistProfile(
+                            id = editingId,
+                            name = playlistName.trim().ifBlank { "My IPTV Playlist" },
+                            m3uUrl = m3uUrl.trim(),
+                            xtreamHost = xtreamHost.trim(),
+                            xtreamUser = xtreamUser.trim(),
+                            xtreamPass = xtreamPass,
+                            epgUrl = epgUrl.trim(),
+                            updateOnStartup = updateOnStartup,
+                            autoDailyUpdate = autoDailyUpdate,
+                            dailyUpdateHour = dailyUpdateHour,
+                            lastUpdatedMs = existing?.lastUpdatedMs ?: 0L
+                        )
+                        onSavePlaylist(profile, true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
+                ) {
+                    Text(if (isLoading) "Updating Playlist..." else "Save & Load Playlist")
+                }
+
+                if (statusMessage.isNotBlank()) {
+                    Text(statusMessage, color = Color(0xFF4ADE80), modifier = Modifier.weight(1f))
+                }
+            }
+
+            if (isLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            Text(
+                text = "Loaded Catalog: ${catalog.live.size} Live • ${catalog.movies.size} Movies • ${catalog.series.size} Series • ${catalog.epgTimeline.size} EPG Channels",
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpeedOptimizerPane(
+    bufferSeconds: Int,
+    maxResolutionLabel: String,
+    lowLatencyMode: Boolean,
+    onApplySettings: (bufferSec: Int, resolutionLabel: String, lowLatency: Boolean) -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var isTesting by remember { mutableStateOf(false) }
+    var measuredMbps by remember { mutableStateOf<Float?>(null) }
+    var pingMs by remember { mutableStateOf<Int?>(null) }
+    var statusText by remember { mutableStateOf("Run a quick network check or tune playback buffers for your Fire TV connection.") }
+
+    var selectedBuffer by remember { mutableIntStateOf(bufferSeconds) }
+    var selectedRes by remember { mutableStateOf(maxResolutionLabel) }
+    var selectedLowLatency by remember { mutableStateOf(lowLatencyMode) }
+
+    val recommendation = when {
+        measuredMbps == null -> "Recommended: 25s buffer + 1080p for steady live TV without pausing."
+        measuredMbps!! >= 45f -> "Recommended: 4K60 HDR supported (15s–25s buffer)."
+        measuredMbps!! >= 18f -> "Recommended: 1080p60 smooth (25s–40s buffer) for steady IPTV playback."
+        else -> "Recommended: 720p cap + 25s–40s buffer to prevent buffering on slower links."
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Connection & Throughput Check",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Button(
+                        enabled = !isTesting,
+                        onClick = {
+                            isTesting = true
+                            statusText = "Testing download throughput..."
+                            coroutineScope.launch(Dispatchers.IO) {
+                                val result = measureDownloadSpeedMbps()
+                                withContext(Dispatchers.Main) {
+                                    isTesting = false
+                                    if (result != null) {
+                                        measuredMbps = result.first
+                                        pingMs = result.second
+                                        statusText = "Measured ${"%.1f".format(result.first)} Mbps (${result.second} ms)"
+                                    } else {
+                                        statusText = "Could not reach speed test endpoint. Check network/VPN and try again."
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isTesting) "Testing..." else "Run Speed Test")
+                    }
+                }
+
+                if (isTesting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Text(
+                        text = "Download: ${measuredMbps?.let { "%.1f Mbps".format(it) } ?: "--"}",
+                        color = UnicornCyanAccent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Latency: ${pingMs?.let { "$it ms" } ?: "--"}",
+                        color = UnicornCyanAccent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Text(text = statusText, color = Color(0xFFE2E8F0), style = MaterialTheme.typography.bodyMedium)
+                Text(text = recommendation, color = Color(0xFF4ADE80), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = UnicornCardSurface),
+            modifier = Modifier.fillMaxWidth().border(1.dp, Color(0x4422D3EE), RoundedCornerShape(12.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Stream Buffer & Resolution Cap",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Buffer:", color = Color.White, modifier = Modifier.width(90.dp))
+                    listOf(5, 15, 25, 40).forEach { sec ->
+                        val active = selectedBuffer == sec
+                        Button(
+                            onClick = { selectedBuffer = sec },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (active) Color(0xFF7E22CE) else Color(0xFF1E296B)
+                            )
+                        ) {
+                            Text("${sec}s")
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Max Res:", color = Color.White, modifier = Modifier.width(90.dp))
+                    listOf("720p", "1080p", "4K").forEach { res ->
+                        val active = selectedRes == res
+                        Button(
+                            onClick = { selectedRes = res },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (active) Color(0xFF7E22CE) else Color(0xFF1E296B)
+                            )
+                        ) {
+                            Text(res)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Low-Latency Live Mode", color = Color.White)
+                    Switch(
+                        checked = selectedLowLatency,
+                        onCheckedChange = { selectedLowLatency = it }
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        onApplySettings(selectedBuffer, selectedRes, selectedLowLatency)
+                        statusText = "Applied ${selectedBuffer}s buffer, $selectedRes max resolution, Low-Latency=${if (selectedLowLatency) "ON" else "OFF"}."
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2))
+                ) {
+                    Text("Apply Optimizer Profile")
+                }
+            }
+        }
+    }
+}
+
+private fun measureDownloadSpeedMbps(
+    urlString: String = "https://speed.cloudflare.com/__down?bytes=10000000"
+): Pair<Float, Int>? {
+    return try {
+        val startTime = System.nanoTime()
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 10000
+            requestMethod = "GET"
+        }
+        conn.connect()
+        val firstByteTime = System.nanoTime()
+        val ping = ((firstByteTime - startTime) / 1_000_000).toInt().coerceAtLeast(1)
+
+        val buffer = ByteArray(16 * 1024)
+        var totalBytes = 0L
+        conn.inputStream.use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                totalBytes += read
+            }
+        }
+        conn.disconnect()
+
+        val elapsedSec = ((System.nanoTime() - firstByteTime) / 1_000_000_000.0).coerceAtLeast(0.05)
+        val mbps = ((totalBytes * 8.0) / (elapsedSec * 1_000_000.0)).toFloat()
+        Pair(mbps, ping)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@Composable
+private fun SettingsPane(
+    config: IptvConfig,
+    onUpdate: (IptvConfig) -> Unit
+) {
+    var omdbKeyDraft by remember { mutableStateOf(config.imdbApiKey) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        TvInputField(
+            value = omdbKeyDraft,
+            onValueChange = { omdbKeyDraft = it },
+            label = "OMDb / IMDb Lookup API Key",
+            imeAction = ImeAction.Done,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = { onUpdate(config.copy(imdbApiKey = omdbKeyDraft)) }) {
+            Text("Save IMDb Lookup Key")
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Play Intro Video on Startup", color = Color.White)
+            Switch(
+                checked = config.playIntroOnStart,
+                onCheckedChange = { onUpdate(config.copy(playIntroOnStart = it)) }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Auto-Play Next Episode on Series End", color = Color.White)
+            Switch(
+                checked = config.autoPlayNextEpisode,
+                onCheckedChange = { onUpdate(config.copy(autoPlayNextEpisode = it)) }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Multi-View Max Resolution:", color = Color.White)
+            Button(onClick = { onUpdate(config.copy(maxHeightPx = 720)) }) {
+                Text("720p${if (config.maxHeightPx == 720) " ✓" else ""}")
+            }
+            Button(onClick = { onUpdate(config.copy(maxHeightPx = 1080)) }) {
+                Text("1080p${if (config.maxHeightPx == 1080) " ✓" else ""}")
+            }
+        }
+    }
+}
